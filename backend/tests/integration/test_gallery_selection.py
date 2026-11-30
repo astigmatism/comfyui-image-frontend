@@ -14,6 +14,7 @@ import pytest
 from app.main import create_app
 from app.models import Artifact, Generation
 from app.services import gallery as gallery_service
+from app.services.collections import MAX_COLLECTION_DEPTH
 from fastapi.testclient import TestClient
 from sqlalchemy import func, select
 from tests.conftest import csrf
@@ -536,13 +537,50 @@ def test_transfer_rejects_cycles_and_excessive_depth(settings_factory, fake_stat
             == 409
         )
         destination = folder(client, "D1")
-        for index in range(2, 6):
+        for index in range(2, MAX_COLLECTION_DEPTH + 1):
             destination = folder(client, f"D{index}", destination["id"])
         response = transfer(
             client, operation, collections=[parent["id"]], destination=destination["id"]
         )
         assert response.status_code == 409
         assert response.json()["error"]["code"] == "collection_depth"
+
+
+@pytest.mark.parametrize("operation", ["move", "copy"])
+def test_transfer_accepts_seven_levels_of_nesting(settings_factory, fake_state, operation):
+    """Nesting past the five levels the tree used to stop at transfers normally."""
+    del fake_state
+    with TestClient(create_app(settings_factory(enable_background_worker=True))) as client:
+        provision_user(client)
+        image = create_generation(client, "seven levels deep")
+        wait_for_status(client, image["id"], "succeeded")
+        source = folder(client, "Loose")
+        destination = folder(client, "L1")
+        for level in range(2, 7):
+            destination = folder(client, f"L{level}", destination["id"])
+
+        response = transfer(
+            client,
+            operation,
+            generations=[image["id"]],
+            collections=[source["id"]],
+            destination=destination["id"],
+        )
+
+        assert response.status_code == 200, response.text
+        result = response.json()
+        assert result["operation"] == operation
+        assert len(result["generation_ids"]) == 1
+        assert len(result["collection_ids"]) == 1
+        moved = next(
+            item
+            for item in client.get("/api/collections").json()
+            if item["id"] == result["collection_ids"][0]
+        )
+        assert moved["name"] == "Loose"
+        assert moved["parent_id"] == destination["id"]
+        filed = client.get(f"/api/generations/{result['generation_ids'][0]}").json()
+        assert filed["collection_id"] == destination["id"]
 
 
 def test_failed_copy_rolls_back_rows_and_new_files(settings_factory, fake_state, monkeypatch):

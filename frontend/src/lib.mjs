@@ -26,6 +26,18 @@ export function collectionAncestors(collections, collectionId) {
   return result;
 }
 
+// The deepest level a folder may occupy, counted from Home as 1, mirrored from
+// MAX_COLLECTION_DEPTH in backend/app/services/collections.py. The server owns the rule and
+// answers a placement past it with a 409; this copy only lets the gallery say so on the button
+// instead of after the name was typed.
+export const MAX_COLLECTION_DEPTH = 25;
+
+// One wording for both places the limit is announced — the disabled button's tooltip and the
+// toast a stale page can still raise — kept identical to the server's conflict message.
+export function collectionDepthMessage() {
+  return `Collections cannot be nested more than ${MAX_COLLECTION_DEPTH} levels deep.`;
+}
+
 export function collectionDepth(collections, collectionId) {
   return collectionAncestors(collections, collectionId).length;
 }

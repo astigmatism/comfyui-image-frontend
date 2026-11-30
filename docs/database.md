@@ -117,7 +117,7 @@ LoRA library are unchanged. The downgrade re-creates the empty table, index, and
 | `lora_library_images` | One shared thumbnail path and revision per LoRA identity, used by every workflow |
 | `lora_images` | Legacy workflow-scoped LoRA thumbnail rows, retained read-only since the shared library |
 | `lora_operation_targets` | Publications changed by a library-wide LoRA operation |
-| `collections` | Owner-scoped, self-referencing gallery collection tree (maximum depth 5) carrying the owner's sibling order |
+| `collections` | Owner-scoped, self-referencing gallery collection tree (maximum depth 25) carrying the owner's sibling order |
 | `generations` | Immutable accepted request/source/graph plus lifecycle and complete results |
 | `favorites` | Owner bookmark linking one owned generation |
 | `collection_favorites` | Owner bookmark linking one owned collection; unique owner/collection pair |
@@ -216,7 +216,7 @@ Migration `6e4b9c2a7d15_add_collection_favorites.py` revises `2f8d6a1c4b90` and 
 
 Removing a favorite deletes only its bookmark. Generation deletion removes exclusive generation rows/files and deletes an upload only when no retained generation references it. User deletion revokes sessions, reconciles active jobs, collects paths, deletes all owner rows, commits, then deletes application files. Normal terminal reconciliation—not later gallery/user deletion—removes frontend-generated `output`/`temp` files from ComfyUI. Userdata publications and ComfyUI history are unchanged.
 
-Deleting a collection collects its bounded-depth subtree, invokes the same generation deletion
+Deleting a collection collects its whole subtree, however deep, invokes the same generation deletion
 service for every direct or descendant generation, and records one content-free audit row per
 collection. Terminal contents and their owned files are removed immediately. Active contents are
 marked pending deletion and cancelled; the collection rows can then disappear through the nullable

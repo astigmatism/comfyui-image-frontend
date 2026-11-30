@@ -46,6 +46,7 @@ import {
   serviceBannerMarkup,
   sourcePickerDialogMarkup,
 } from "../src/render.mjs";
+import { collectionDepthMessage, MAX_COLLECTION_DEPTH } from "../src/lib.mjs";
 
 const promptControl = {
   id: "prompt.text",
@@ -2994,6 +2995,43 @@ test("collection bar renders escaped crumbs, current location, and no global pre
   assert.match(html, /data-action="new-collection"/);
   assert.doesNotMatch(html, /data-action="rename-collection"/);
   assert.doesNotMatch(html, /data-action="delete-collection"/);
+});
+
+function nestedCollectionChain(levels) {
+  return Array.from({ length: levels }, (_, index) => {
+    const level = index + 1;
+    return {
+      id: `folder-${level}`,
+      parent_id: level === 1 ? null : `folder-${level - 1}`,
+      name: `Folder ${level}`,
+    };
+  });
+}
+
+test("collection bar offers a new folder at every depth the server accepts", () => {
+  const collections = nestedCollectionChain(MAX_COLLECTION_DEPTH);
+  const launchButton = (collectionId) =>
+    renderCollectionBar(collections, collectionId, { collectionsStatus: "ready" })
+      .match(/<button[^>]*data-action="new-collection"[^>]*>/)[0];
+
+  // Five levels used to be the wall, so the folders past it must still offer a child.
+  for (const collectionId of ["folder-5", "folder-6", "folder-7"]) {
+    const button = launchButton(collectionId);
+    assert.doesNotMatch(button, /disabled/);
+    assert.match(button, /title="Create a collection here"/);
+  }
+
+  const atCap = launchButton(`folder-${MAX_COLLECTION_DEPTH}`);
+  assert.match(atCap, /disabled/);
+  assert.ok(atCap.includes(`title="${collectionDepthMessage()}"`));
+});
+
+test("move destinations list a tree deeper than the old limit at its true depth", () => {
+  const collections = nestedCollectionChain(8);
+  const move = moveDialogMarkup({ id: "generation-1", collection_id: null }, collections);
+
+  assert.match(move, /style="--collection-depth: 8"/);
+  assert.match(move, /value="folder-8"/);
 });
 
 test("collection dialogs require a name and move destinations render as an indented tree", () => {

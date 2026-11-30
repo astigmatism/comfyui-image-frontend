@@ -241,7 +241,7 @@ generation is accepted with the collection ID captured at submission start, so l
 cannot misfile an in-flight request. Navigation clears the current page and restarts the same
 newest-first keyset pagination under the selected scope. Collection ancestry and subtree displays
 are derived from the owner-scoped flat list, while server checks remain authoritative for ownership,
-cycles, and the five-level limit. Collection tiles follow the gallery scale with square preview
+cycles, and the 25-level limit. Collection tiles follow the gallery scale with square preview
 areas; each collection's preview switch optimistically hides its images. Folder captions always
 show the name and direct generation count. Image cards have no caption or footer space.
 

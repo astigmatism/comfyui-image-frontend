@@ -4,11 +4,11 @@ from unittest.mock import Mock
 
 import pytest
 from app.errors import AppError
-from app.models import Base, Generation, GenerationStatus, User
+from app.models import Base, Collection, Generation, GenerationStatus, User
 from app.schemas import CollectionCreate, CollectionOrder, CollectionUpdate
-from app.services.collections import CollectionService
+from app.services.collections import MAX_COLLECTION_DEPTH, CollectionService
 from app.services.generations import GenerationService
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, update
 from sqlalchemy.orm import Session
 
 
@@ -51,17 +51,75 @@ def _create(
     return result.id
 
 
-def test_create_rejects_a_child_below_level_five(collection_session: Session) -> None:
+def _chain(
+    service: CollectionService,
+    session: Session,
+    levels: int,
+    name: str = "Level",
+    parent_id: str | None = None,
+) -> str:
+    """File ``levels`` nested folders below ``parent_id`` and return the deepest one."""
+    for level in range(1, levels + 1):
+        parent_id = _create(service, session, f"{name} {level}", parent_id)
+    assert parent_id is not None
+    return parent_id
+
+
+def _level_of(service: CollectionService, session: Session, collection_id: str) -> int:
+    owner_id = str(session.info["owner_id"])
+    return service._level(
+        session,
+        owner_id=owner_id,
+        collection=session.get(Collection, collection_id),
+    )
+
+
+def test_six_nested_levels_are_allowed(collection_session: Session) -> None:
     service = _service()
-    parent_id = None
-    for level in range(1, 6):
-        parent_id = _create(service, collection_session, f"Level {level}", parent_id)
+    deepest = _chain(service, collection_session, 6)
+
+    assert _level_of(service, collection_session, deepest) == 6
+
+
+def test_the_deepest_folder_is_the_maximum_level(collection_session: Session) -> None:
+    service = _service()
+    deepest = _chain(service, collection_session, MAX_COLLECTION_DEPTH)
+
+    assert _level_of(service, collection_session, deepest) == MAX_COLLECTION_DEPTH
 
     with pytest.raises(AppError) as exc:
-        _create(service, collection_session, "Level 6", parent_id)
+        _create(service, collection_session, "One level too far", deepest)
 
     assert exc.value.code == "collection_depth"
     assert exc.value.status_code == 409
+    assert str(MAX_COLLECTION_DEPTH) in exc.value.message
+
+
+def test_move_revalidates_deepest_descendant_level(collection_session: Session) -> None:
+    service = _service()
+    owner_id = str(collection_session.info["owner_id"])
+    subtree = _create(service, collection_session, "Subtree")
+    _create(service, collection_session, "Subtree child", subtree)
+
+    fits = _chain(service, collection_session, MAX_COLLECTION_DEPTH - 2, name="Fits")
+    service.update(
+        collection_session,
+        owner_id=owner_id,
+        collection_id=subtree,
+        payload=CollectionUpdate(parent_id=fits),
+    )
+    assert _level_of(service, collection_session, subtree) == MAX_COLLECTION_DEPTH - 1
+
+    too_deep = _chain(service, collection_session, MAX_COLLECTION_DEPTH - 1, name="Deep")
+    with pytest.raises(AppError) as exc:
+        service.update(
+            collection_session,
+            owner_id=owner_id,
+            collection_id=subtree,
+            payload=CollectionUpdate(parent_id=too_deep),
+        )
+
+    assert exc.value.code == "collection_depth"
 
 
 def test_move_rejects_self_and_descendant_cycles(collection_session: Session) -> None:
@@ -81,24 +139,63 @@ def test_move_rejects_self_and_descendant_cycles(collection_session: Session) ->
         assert exc.value.code == "collection_cycle"
 
 
-def test_move_revalidates_deepest_descendant_level(collection_session: Session) -> None:
+def test_a_corrupt_parent_cycle_measures_without_a_depth_error(
+    collection_session: Session,
+) -> None:
+    """A cycle only a direct database edit can create is still measured, not misread.
+
+    The folder traversal used to stop counting at the depth limit, which turned such
+    a cycle into a misleading depth conflict; it now reports the cycle it is.
+    """
     service = _service()
     owner_id = str(collection_session.info["owner_id"])
-    deep_parent = None
-    for level in range(1, 5):
-        deep_parent = _create(service, collection_session, f"Destination {level}", deep_parent)
-    subtree = _create(service, collection_session, "Subtree")
-    _create(service, collection_session, "Subtree child", subtree)
+    root = _create(service, collection_session, "Root")
+    child = _create(service, collection_session, "Child", root)
+    grandchild = _create(service, collection_session, "Grandchild", child)
+    collection_session.execute(
+        update(Collection).where(Collection.id == root).values(parent_id=grandchild)
+    )
+    collection_session.commit()
 
-    with pytest.raises(AppError) as exc:
+    levels = CollectionService._subtree_levels(
+        collection_session, owner_id=owner_id, root_id=grandchild
+    )
+    assert sorted(item for level in levels for item in level) == sorted([root, child, grandchild])
+
+    with pytest.raises(AppError) as level_error:
+        _level_of(service, collection_session, child)
+    assert level_error.value.code == "collection_cycle"
+
+    with pytest.raises(AppError) as move_error:
         service.update(
             collection_session,
             owner_id=owner_id,
-            collection_id=subtree,
-            payload=CollectionUpdate(parent_id=deep_parent),
+            collection_id=grandchild,
+            payload=CollectionUpdate(parent_id=child),
         )
+    assert move_error.value.code == "collection_cycle"
 
-    assert exc.value.code == "collection_depth"
+
+def test_an_over_deep_existing_subtree_is_still_measured(collection_session: Session) -> None:
+    """The depth limit gates placement, never how far an existing tree may be read."""
+    service = _service()
+    owner_id = str(collection_session.info["owner_id"])
+    root = _create(service, collection_session, "Root")
+    deepest = _chain(service, collection_session, MAX_COLLECTION_DEPTH - 1, parent_id=root)
+
+    # Deeper than the limit allows, which is what a folder subtree looks like if the
+    # limit was ever raised, or after a direct database edit.
+    for _ in range(3):
+        beyond = Collection(owner_id=owner_id, parent_id=deepest, name="Beyond", position=0)
+        collection_session.add(beyond)
+        collection_session.flush()
+        deepest = beyond.id
+    collection_session.commit()
+
+    levels = CollectionService._subtree_levels(collection_session, owner_id=owner_id, root_id=root)
+
+    assert len(levels) == MAX_COLLECTION_DEPTH + 3
+    assert len(service.list(collection_session, owner_id=owner_id)) == MAX_COLLECTION_DEPTH + 3
 
 
 def test_new_folders_append_after_their_siblings_per_parent(

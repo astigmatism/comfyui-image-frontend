@@ -103,7 +103,8 @@ Integration tests run the real FastAPI lifespan against temporary SQLite/data di
 - per-generation Prompt Assistant snapshots: run-derived values for linked runs, submitted drafts for manual rows, blank-instruction normalization to `null`, recall preference with the linked-run fallback (gaining the run's thinking mode) for legacy `null` rows, batch-item snapshot coverage without linked runs, and schema mode/instruction-boundary validation;
 - migration up/down/up with old rows, execution-ID/label backfill, nullable execution columns for late binding, per-instance health, and instance-queue indexes;
 - authentication, CSRF, IDOR/admin content denial, uploads, favorites/preferences, deletion, and Ollama provenance regressions.
-- collection CRUD/name/depth/cycle/subtree rules, owner isolation, direct counts/previews, scoped
+- collection CRUD/name/depth/cycle/subtree rules — including a hand-edited parent cycle, which is
+  measured instead of misread as a depth conflict — owner isolation, direct counts/previews, scoped
   cursor pagination, generation filing/moves, preview preference migration/defaults, terminal and
   active recursive deletion, content-free audits, file cleanup, and bounded scoped/list queries;
 - progressive browser bootstrap with optional-service delay/failure, named safe-method deadlines, and mutation single-send behavior;

@@ -4,6 +4,7 @@ import time
 
 from app.main import create_app
 from app.models import AuditLog, Collection, CollectionFavorite, Favorite, Generation, User
+from app.services.collections import MAX_COLLECTION_DEPTH
 from fastapi.testclient import TestClient
 from sqlalchemy import func, select
 from tests.conftest import change_password, create_user, csrf, login
@@ -82,7 +83,7 @@ def test_collection_crud_name_validation_depth_and_explicit_root_move(
         assert moved.json()["parent_id"] is None
 
         parent_id = str(parent["id"])
-        for level in range(2, 6):
+        for level in range(2, MAX_COLLECTION_DEPTH + 1):
             parent_id = str(_create_collection(client, f"Level {level}", parent_id)["id"])
         too_deep = client.post(
             "/api/collections",
@@ -91,6 +92,27 @@ def test_collection_crud_name_validation_depth_and_explicit_root_move(
         )
         assert too_deep.status_code == 409
         assert too_deep.json()["error"]["code"] == "collection_depth"
+        assert str(MAX_COLLECTION_DEPTH) in too_deep.json()["error"]["message"]
+
+
+def test_collections_nest_six_levels_deep(settings_factory, fake_state) -> None:
+    """The tree used to stop at five levels; six now file normally over the API."""
+    del fake_state
+    with TestClient(create_app(settings_factory(enable_background_worker=False))) as client:
+        provision_user(client, username="collections.deep")
+        parent_id: str | None = None
+        for level in range(1, 7):
+            created = _create_collection(client, f"Level {level}", parent_id)
+            assert created["parent_id"] == parent_id
+            parent_id = str(created["id"])
+
+        listed = client.get("/api/collections").json()
+        assert len(listed) == 6
+        by_id = {str(item["id"]): item for item in listed}
+        chain = [by_id[str(parent_id)]]
+        while chain[0]["parent_id"] is not None:
+            chain.insert(0, by_id[str(chain[0]["parent_id"])])
+        assert [item["name"] for item in chain] == [f"Level {level}" for level in range(1, 7)]
 
 
 def test_collection_previews_toggle_persists_independently_per_collection(

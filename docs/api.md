@@ -450,10 +450,11 @@ them. They resolve only to current validated publications and do not restore leg
 Collections are returned as a flat list ordered by `position, created_at, id`; clients construct
 the tree from `parent_id` and render each parent's children in the order received. Names are
 trimmed and must contain 1–100 characters. Duplicate sibling names are allowed. Parents are
-owner-scoped, nesting is limited to five collection levels, and moves reject
-self-parenting, descendants, and any placement that would push the moved subtree below level five.
-Cross-owner collection, parent, generation, and move-target IDs return `not_found`/404 even for
-administrators.
+owner-scoped, nesting is limited to 25 collection levels, and moves reject
+self-parenting, descendants, and any placement that would push the moved subtree below level 25.
+That limit gates placement alone: listing, downloading, deleting, and filing loose images into a
+folder work whatever depth that folder already reached. Cross-owner collection, parent, generation,
+and move-target IDs return `not_found`/404 even for administrators.
 
 A collection response includes `generation_count` for direct, non-pending-delete generations and
 `previews` containing at most four newest direct image artifact thumbnails. Descendant contents do
@@ -527,7 +528,7 @@ requesting both filters is rejected as 422.
 
 `POST /api/gallery/transfer` also takes `operation` (`"move"` or `"copy"`) and `collection_id`
 (destination folder ID, or null for Home). The destination cannot be inside a selected subtree;
-the five-level collection limit also applies to copies. Success returns 200 with `operation`,
+the 25-level collection limit also applies to copies. Success returns 200 with `operation`,
 `generation_ids`, and `collection_ids`. Move returns the directly moved generation and root folder
 IDs; copy returns all new generation IDs and new root folder IDs. Both preserve the request's
 `collection_ids` order: root folders append to the destination's own order in that sequence, and a

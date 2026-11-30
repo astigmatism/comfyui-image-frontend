@@ -3725,7 +3725,9 @@ dialog::backdrop {
   align-items: center;
   gap: 10px;
   min-height: 42px;
-  padding: 7px 10px 7px calc(10px + (var(--collection-depth, 0) * 18px));
+  /* Indent each folder under its parent, but stop climbing after ten levels so a deep
+     tree keeps a readable label instead of sliding out of the dialog. */
+  padding: 7px 10px 7px calc(10px + (min(var(--collection-depth, 0), 10) * 18px));
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
   background: var(--surface-1);

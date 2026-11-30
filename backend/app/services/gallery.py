@@ -432,6 +432,8 @@ class GalleryService:
             if destination
             else 0
         )
+        # Only selected folders nest, so a selection of loose generations is never
+        # limited by how deep its destination already is.
         for levels in chosen.levels.values():
             if destination_level + len(levels) > MAX_COLLECTION_DEPTH:
                 self.collections._raise_depth()

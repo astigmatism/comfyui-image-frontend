@@ -17,7 +17,13 @@ from ..schemas import CollectionCreate, CollectionOrder, CollectionPreview, Coll
 if TYPE_CHECKING:
     from .generations import GenerationService
 
-MAX_COLLECTION_DEPTH = 5
+# Deepest level a folder may occupy, counted from Home as 1. It gates placement
+# only: create, move, and transfer reject a subtree that would grow past it, while
+# reading, downloading, and deleting an existing tree never consults it. Nothing
+# in the schema enforces it. The client mirrors the value in
+# frontend/src/lib.mjs (MAX_COLLECTION_DEPTH) and derives both of its messages
+# from that single copy.
+MAX_COLLECTION_DEPTH = 25
 
 
 class CollectionService:
@@ -195,6 +201,7 @@ class CollectionService:
         """Add a folder in the caller's transaction without committing it."""
         if payload.parent_id is not None:
             parent = self.get_owned(session, owner_id, payload.parent_id)
+            # The new folder occupies one level below its parent.
             if self._level(session, owner_id=owner_id, collection=parent) >= MAX_COLLECTION_DEPTH:
                 self._raise_depth()
         collection = Collection(
@@ -412,6 +419,11 @@ class CollectionService:
         return self.project(session, owner_id=owner_id, collection_ids=[collection_id])[0]
 
     def _level(self, session: Session, *, owner_id: str, collection: Collection) -> int:
+        """Return this folder's 1-based depth. Measures only; callers decide.
+
+        Walking stops at the root, or on the first repeated ancestor, so an
+        existing tree is always measurable however deep it is.
+        """
         level = 1
         current = collection
         seen = {current.id}
@@ -425,8 +437,6 @@ class CollectionService:
                 )
             seen.add(current.id)
             level += 1
-            if level > MAX_COLLECTION_DEPTH:
-                self._raise_depth()
         return level
 
     @staticmethod
@@ -436,31 +446,43 @@ class CollectionService:
         owner_id: str,
         root_id: str,
     ) -> builtins.list[builtins.list[str]]:
+        """Return the subtree as one list of IDs per relative level, root first.
+
+        The walk is bounded by the owner's own folder count, never by
+        ``MAX_COLLECTION_DEPTH``: that limit gates where a subtree may be
+        *placed*, so reading, transferring, and deleting an existing tree works
+        whatever its depth. A folder reached twice is reported once, which is what
+        makes the walk terminate on a parent cycle that validation should have made
+        impossible. Callers that validate a placement measure ``len(levels)`` here
+        and raise :meth:`_raise_depth` themselves.
+        """
         levels: builtins.list[builtins.list[str]] = [[root_id]]
+        seen = {root_id}
         frontier = deque([root_id])
         while frontier:
             parent_ids = list(frontier)
             frontier.clear()
-            child_ids = list(
-                session.scalars(
+            child_ids = [
+                child_id
+                for child_id in session.scalars(
                     select(Collection.id).where(
                         Collection.owner_id == owner_id,
                         Collection.parent_id.in_(parent_ids),
                     )
                 )
-            )
+                if child_id not in seen
+            ]
             if not child_ids:
                 break
+            seen.update(child_ids)
             levels.append(child_ids)
             frontier.extend(child_ids)
-            if len(levels) > MAX_COLLECTION_DEPTH:
-                CollectionService._raise_depth()
         return levels
 
     @staticmethod
     def _raise_depth() -> None:
         raise AppError(
             "collection_depth",
-            "Collections cannot be nested more than 5 levels deep.",
+            f"Collections cannot be nested more than {MAX_COLLECTION_DEPTH} levels deep.",
             status_code=409,
         )

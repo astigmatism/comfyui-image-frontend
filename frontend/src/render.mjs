@@ -8,11 +8,13 @@ import {
   CHECKPOINT_TIER_DEFINITIONS,
   checkpointRank,
   DEFAULT_OPEN_CONTROL_SECTION_KINDS,
+  MAX_COLLECTION_DEPTH,
   MAX_GENERATION_QUANTITY,
   MIN_GENERATION_QUANTITY,
   controlPresentation,
   collectionAncestors,
   collectionDepth,
+  collectionDepthMessage,
   collectionTreeRows,
   creativeDirectionWarningText,
   escapeHtml,
@@ -1795,11 +1797,17 @@ export function renderCollectionBar(
     ),
   ].join('<span class="collection-crumb-separator" aria-hidden="true">/</span>');
   const loading = collectionsStatus === "loading";
-  const atDepthCap = currentCollectionId && collectionDepth(collections, currentCollectionId) >= 5;
+  const atDepthCap = Boolean(
+    currentCollectionId &&
+    collectionDepth(collections, currentCollectionId) >= MAX_COLLECTION_DEPTH,
+  );
+  const newCollectionTitle = atDepthCap
+    ? escapeHtml(collectionDepthMessage())
+    : "Create a collection here";
   return `<nav id="collection-bar" class="collection-bar" aria-label="Collections">
     <div class="collection-crumbs">${crumbs}</div>
     <div class="collection-toolbar-actions">
-      <button type="button" class="button low new-collection-launch-button" data-action="new-collection" ${loading || atDepthCap ? "disabled" : ""} title="${atDepthCap ? "Collections cannot be nested more than 5 levels deep." : "Create a collection here"}"><span class="new-collection-plus" aria-hidden="true">+</span><span class="new-collection-label">New collection</span></button>
+      <button type="button" class="button low new-collection-launch-button" data-action="new-collection" ${loading || atDepthCap ? "disabled" : ""} title="${newCollectionTitle}"><span class="new-collection-plus" aria-hidden="true">+</span><span class="new-collection-label">New collection</span></button>
     </div>
   </nav>`;
 }

@@ -54,6 +54,7 @@ import {
   MIN_GENERATION_QUANTITY,
   DEFAULT_GALLERY_SCALE,
   GALLERY_VIEW_STORAGE_KEY,
+  MAX_COLLECTION_DEPTH,
   activeSourceStorageKey,
   applyChoiceStrengthDefaults,
   applyCollectionOrder,
@@ -63,6 +64,7 @@ import {
   choiceOptions,
   choiceStrengthCompanion,
   collectionDepth,
+  collectionDepthMessage,
   collectionSiblingIds,
   collectionSubtree,
   controlSectionStorageKey,
@@ -6202,9 +6204,9 @@ function openCollectionDialog(mode, invokingControl, collectionId) {
   if (
     mode === "create" &&
     state.currentCollectionId &&
-    collectionDepth(state.collections, state.currentCollectionId) >= 5
+    collectionDepth(state.collections, state.currentCollectionId) >= MAX_COLLECTION_DEPTH
   ) {
-    toast("Collections cannot be nested more than 5 levels deep.", "error");
+    toast(collectionDepthMessage(), "error");
     return;
   }
   collectionDialogReturnFocus = invokingControl;
