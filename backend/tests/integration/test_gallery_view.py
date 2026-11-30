@@ -249,23 +249,35 @@ def test_gallery_layout_preference_default_validation_and_persistence(app_client
     )
     assert saved.status_code == 200, saved.text
     assert client.get("/api/preferences").json()["settings"]["gallery_layout"] == "classic"
-    by_source = client.put(
+    by_checkpoint = client.put(
+        "/api/preferences",
+        headers={"X-CSRF-Token": csrf(client)},
+        json={
+            "settings": {**prefs["settings"], "gallery_layout": "checkpoints"},
+            "expected_revision": saved.json()["revision"],
+        },
+    )
+    assert by_checkpoint.status_code == 200, by_checkpoint.text
+    assert client.get("/api/preferences").json()["settings"]["gallery_layout"] == "checkpoints"
+    # A browser that chose the third layout while it grouped by published source still means that
+    # slot, so its stored name upgrades instead of 422ing a tab that has not reloaded.
+    retired = client.put(
         "/api/preferences",
         headers={"X-CSRF-Token": csrf(client)},
         json={
             "settings": {**prefs["settings"], "gallery_layout": "sources"},
-            "expected_revision": saved.json()["revision"],
+            "expected_revision": by_checkpoint.json()["revision"],
         },
     )
-    assert by_source.status_code == 200, by_source.text
-    assert client.get("/api/preferences").json()["settings"]["gallery_layout"] == "sources"
+    assert retired.status_code == 200, retired.text
+    assert client.get("/api/preferences").json()["settings"]["gallery_layout"] == "checkpoints"
     assert (
         client.put(
             "/api/preferences",
             headers={"X-CSRF-Token": csrf(client)},
             json={
                 "settings": {"gallery_layout": "masonry"},
-                "expected_revision": by_source.json()["revision"],
+                "expected_revision": retired.json()["revision"],
             },
         ).status_code
         == 422

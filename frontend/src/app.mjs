@@ -10,7 +10,7 @@ import { createSettingsSync, settingsEqual } from "./user-settings.mjs";
 import { createAutoGenerationSync } from "./auto-generation-sync.mjs";
 import { automaticPromptUpdate, olderAutomaticProgress } from "./auto-generation-progress.mjs";
 import { bindGalleryGroups } from "./gallery-groups.mjs";
-import { bindGallerySources } from "./gallery-sources.mjs";
+import { bindGalleryCheckpoints } from "./gallery-checkpoints.mjs";
 import { installLoraStackControls, subjectLoraTrigger } from "./lora-stack.mjs";
 import { installLoraManager, loraImagePath } from "./lora-manager.mjs";
 import { createAdminLoraController, reconcileLoraStrengthMemory } from "./admin-loras.mjs";
@@ -474,7 +474,7 @@ async function startupGet(path, { operation, deadlineMs, signal } = {}) {
 }
 
 let galleryGroups = null;
-let gallerySources = null;
+let galleryCheckpoints = null;
 let gallerySelection = null;
 let promptRerun = null;
 let expectationChecks = null;
@@ -553,7 +553,7 @@ function bindDelegatedEvents() {
       renderGallery();
     },
   });
-  gallerySources = bindGallerySources(root, {
+  galleryCheckpoints = bindGalleryCheckpoints(root, {
     getState: () => state, render: renderGallery, notify: toast,
     visibleGenerations: () => visibleGenerations(),
   });
@@ -767,7 +767,7 @@ async function applyPromptRerunResult(result) {
   );
   gallerySelection?.clear();
   galleryGroups?.invalidate();
-  gallerySources?.invalidate();
+  galleryCheckpoints?.invalidate();
   await refreshGenerationActivity();
   if (result.collection?.id) openCollectionRoute(result.collection.id);
   else await loadCollections();
@@ -775,7 +775,7 @@ async function applyPromptRerunResult(result) {
 
 async function refreshAfterGalleryOperation({ operation, plan, result, destination }) {
   galleryGroups?.invalidate();
-  gallerySources?.invalidate();
+  galleryCheckpoints?.invalidate();
   if (operation === "favorite") {
     const generations = new Set(result.generation_ids);
     const collections = new Set(result.collection_ids);
@@ -6164,7 +6164,7 @@ function renderGallery() {
   state.generations = sortGenerationsNewestFirst(state.generations);
   gallery.classList.toggle("has-prompt-groups", state.galleryLayout === "grouped");
   gallery.classList.toggle("has-classic-gallery", state.galleryLayout === "classic");
-  gallery.classList.toggle("has-source-groups", state.galleryLayout === "sources");
+  gallery.classList.toggle("has-checkpoint-groups", state.galleryLayout === "checkpoints");
   const groupFocus = document.activeElement?.closest(".prompt-group-header") ? { ...document.activeElement.dataset } : null;
   const focused = gallery.contains(document.activeElement) ? document.activeElement : null;
   const focusedCard = focused?.closest("[data-gallery-card]");
@@ -6181,7 +6181,7 @@ function renderGallery() {
       favoritesMode: mode,
       excludedCheckpointRanks: excludedCheckpointRanks(state),
       promptGroups: state.galleryLayout === "grouped" ? galleryGroups?.options() : null,
-      sourceGroups: state.galleryLayout === "sources" ? gallerySources?.options() : null,
+      checkpointGroups: state.galleryLayout === "checkpoints" ? galleryCheckpoints?.options() : null,
       galleryLayout: state.galleryLayout,
       hideThumbnails: currentViewHidesThumbnails(),
       checkpointTiers: state.checkpointTiers,
@@ -6201,7 +6201,7 @@ function renderGallery() {
     [...gallery.querySelectorAll(".prompt-group-header button")].find((button) => button.dataset[key] === groupFocus[key])?.focus({ preventScroll: true });
   }
   galleryGroups?.afterRender();
-  gallerySources?.afterRender();
+  galleryCheckpoints?.afterRender();
   gallerySelection?.sync();
   const sentinel = document.querySelector("#gallery-sentinel");
   if (sentinel) sentinel.hidden = !galleryNextCursor();
@@ -7368,7 +7368,7 @@ function removeGeneration(id) {
   state.generations = state.generations.filter((item) => item.id !== id);
   document.querySelector(`[data-generation-id="${CSS.escape(id)}"]`)?.remove();
   galleryGroups?.invalidate();
-  gallerySources?.invalidate();
+  galleryCheckpoints?.invalidate();
   renderGallery();
   if (state.photoViewerGenerationId && !closesPhotoViewer) renderPhotoViewer();
   syncServerControls();
@@ -7381,7 +7381,7 @@ function removeGalleryGeneration(id) {
   state.generations = state.generations.filter((item) => item.id !== id);
   document.querySelector(`#gallery [data-generation-id="${CSS.escape(id)}"]`)?.remove();
   galleryGroups?.invalidate();
-  gallerySources?.invalidate();
+  galleryCheckpoints?.invalidate();
   renderGallery();
   if (state.photoViewerGenerationId && !closesPhotoViewer) renderPhotoViewer();
   syncServerControls();

@@ -10,21 +10,19 @@ from ..models import Favorite, Generation, UserPreference
 from ..schemas import GalleryFilters
 
 
-def source_group_expression() -> ColumnElement[str]:
-    """The gallery source group one generation belongs to.
+def checkpoint_group_expression() -> ColumnElement[str]:
+    """The gallery checkpoint group one generation belongs to.
 
-    A generation records the stable key of the published source that produced it, which survives
-    republishing, so one workflow keeps one group. Generations accepted before publication
-    integration recorded a key fall back to the workflow name they retained, keyed apart so two
-    legacy workflows never merge into one another. The By-source layout's membership filter and its
-    per-source count aggregate both read this one expression, so a section a browser renders is
-    always a section it can name back to the server.
+    A generation records the opaque identity of the checkpoint it ran on, resolved from the
+    workflow's private checkpoint binding, so the same model keeps one group across every published
+    workflow that offered it and whatever name the workflow labelled it with. Generations accepted
+    before checkpoint identity existed share the `unkeyed` group, which says plainly that no
+    checkpoint is recorded rather than guessing one from a name. The By-checkpoint layout's
+    membership filter and its per-checkpoint count aggregate both read this one expression, so a
+    section a browser renders is always a section it can name back to the server.
     """
 
-    recorded = func.nullif(
-        func.json_extract(Generation.generation_source_json, "$.source_key"), literal("")
-    )
-    return func.coalesce(recorded, literal("name:") + Generation.workflow_display_name)
+    return func.coalesce(func.nullif(Generation.checkpoint_id, literal("")), literal("unkeyed"))
 
 
 def gallery_filter_predicate(
@@ -57,10 +55,10 @@ def gallery_filter_predicate(
         predicates.append(
             matches if "C" in excluded else or_(Generation.checkpoint_id.is_(None), ~matches)
         )
-    if filters.source_key:
-        # One source of the By-source layout. A view narrowed this way lists generation cards only,
-        # because a folder tile would offer a subtree whose contents ignore that source.
-        predicates.append(source_group_expression() == filters.source_key)
+    if filters.checkpoint_key:
+        # One checkpoint of the By-checkpoint layout. A view narrowed this way lists generation
+        # cards only, because a folder tile would offer a subtree whose contents ignore it.
+        predicates.append(checkpoint_group_expression() == filters.checkpoint_key)
     return and_(*predicates) if predicates else true()
 
 

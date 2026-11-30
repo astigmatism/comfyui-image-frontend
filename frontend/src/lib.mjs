@@ -618,11 +618,20 @@ export function scaleToLayout(value) {
 export const GALLERY_VIEW_STORAGE_KEY = "cif.gallery-view.v1";
 export const DEFAULT_GALLERY_SCALE = 45;
 // The three gallery layouts, in the order the toolbar offers them: sections by prompt, one plain
-// grid, and sections by the generation source that produced each card.
-export const GALLERY_LAYOUTS = ["grouped", "classic", "sources"];
+// grid, and sections by the checkpoint that produced each card.
+export const GALLERY_LAYOUTS = ["grouped", "classic", "checkpoints"];
+// The third layout grouped by published source before it grouped by checkpoint. A browser that chose
+// it still holds that name in storage and a tab may still send it, and it means the same slot, so
+// the name upgrades instead of being read as a browser that never chose.
+const RETIRED_GALLERY_LAYOUTS = { sources: "checkpoints" };
+
+function upgradeGalleryLayout(value) {
+  return Object.hasOwn(RETIRED_GALLERY_LAYOUTS, value) ? RETIRED_GALLERY_LAYOUTS[value] : value;
+}
 
 export function normalizeGalleryLayout(value) {
-  return GALLERY_LAYOUTS.includes(value) ? value : "grouped";
+  const layout = upgradeGalleryLayout(value);
+  return GALLERY_LAYOUTS.includes(layout) ? layout : "grouped";
 }
 
 export function normalizeGalleryScale(value) {
@@ -643,9 +652,12 @@ export function parseGalleryView(value) {
     return null;
   }
   if (!stored || typeof stored !== "object") return null;
-  if (!GALLERY_LAYOUTS.includes(stored.layout)) return null;
+  const layout = upgradeGalleryLayout(stored.layout);
+  // A layout name this browser could not have meant — not current, not retired — makes the whole
+  // record untrusted, so the account value gets its chance to seed this browser instead.
+  if (!GALLERY_LAYOUTS.includes(layout)) return null;
   if (stored.scale === null || stored.scale === "" || !Number.isFinite(Number(stored.scale))) return null;
-  return { layout: stored.layout, scale: normalizeGalleryScale(stored.scale) };
+  return { layout, scale: normalizeGalleryScale(stored.scale) };
 }
 
 export function formatGalleryView({ layout, scale }) {

@@ -8,7 +8,7 @@ const cardKey = (node) => node?.nodeType === 1 && node.dataset.galleryCard
 // section and throw away every thumbnail it held.
 const sectionKey = (node) => node?.nodeType === 1 && (
   node.dataset.promptGroup ? `prompt:${node.dataset.promptGroup}`
-    : node.dataset.sourceGroup ? `source:${node.dataset.sourceGroup}` : null);
+    : node.dataset.checkpointGroup ? `checkpoint:${node.dataset.checkpointGroup}` : null);
 const runtimeNode = (node) => node.nodeType === 1 && node.hasAttribute("data-thumbnail-retry");
 
 function localKey(node) {
@@ -17,7 +17,7 @@ function localKey(node) {
   if (sectionKey(node)) return `group:${sectionKey(node)}`;
   if (node.matches("img[data-thumbnail-src]")) return `image:${node.dataset.galleryArtifactId || ""}:${node.dataset.thumbnailSrc}`;
   if (node.dataset.action) return `action:${node.dataset.action}:${node.dataset.direction || node.dataset.photoViewMode || node.dataset.photoPlaybackMode || ""}`;
-  for (const attribute of ["data-group-toggle", "data-group-changes", "data-prompt-group-select", "data-group-more", "data-source-toggle", "data-source-select"]) {
+  for (const attribute of ["data-group-toggle", "data-group-changes", "data-prompt-group-select", "data-group-more", "data-checkpoint-toggle", "data-checkpoint-select"]) {
     if (node.hasAttribute(attribute)) return attribute;
   }
   return `${node.tagName}:${node.getAttribute("class")?.split(/\s+/)[0] || node.id || ""}`;
@@ -25,7 +25,7 @@ function localKey(node) {
 
 function patchAttributes(current, desired) {
   const thumbnail = current.matches("img[data-thumbnail-src]");
-  const selected = current.matches('[data-action="select-gallery-card"], [data-prompt-group-select], [data-source-select]');
+  const selected = current.matches('[data-action="select-gallery-card"], [data-prompt-group-select], [data-checkpoint-select]');
   // Multiselect clears draggable on cards and on the folder reorder handle; keeping that
   // runtime value stops a re-render from briefly re-arming a drag it already blocked.
   const owned = (name) => (thumbnail && ["src", "data-thumbnail-state", "draggable"].includes(name))
@@ -63,7 +63,7 @@ function reconcile(parent, desiredParent, context) {
         // Match the old section by a surviving member when the server resolves
         // its ID, or pagination joins a run spanning the previous page boundary.
         current = [...desired.querySelectorAll("[data-gallery-card]")]
-          .map((card) => context.cards.get(cardKey(card))?.closest("[data-prompt-group], [data-source-group]"))
+          .map((card) => context.cards.get(cardKey(card))?.closest("[data-prompt-group], [data-checkpoint-group]"))
           .find((group) => group && !context.used.has(group));
       }
     } else if (desired.nodeType === 1 && desired.matches("img[data-thumbnail-src]")) {
@@ -90,7 +90,7 @@ function contextFor(root) {
   return {
     cards: new Map(cards.map((node) => [cardKey(node), node])),
     images: new Map(cards.map((node) => [cardKey(node), [...node.querySelectorAll("img[data-thumbnail-src]")]])),
-    groups: new Map([...root.querySelectorAll("[data-prompt-group], [data-source-group]")].map((node) => [sectionKey(node), node])),
+    groups: new Map([...root.querySelectorAll("[data-prompt-group], [data-checkpoint-group]")].map((node) => [sectionKey(node), node])),
     used: new Set(),
   };
 }

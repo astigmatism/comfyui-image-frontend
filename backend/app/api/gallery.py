@@ -19,11 +19,11 @@ from ..dependencies import (
 from ..models import PromptRerunRun
 from ..schemas import (
     ComfyUIPushBatchResult,
+    GalleryCheckpointCount,
     GalleryDeleteResult,
     GalleryFilters,
     GallerySelection,
     GallerySelectionScope,
-    GallerySourceCount,
     GalleryTransfer,
     GalleryTransferResult,
     GalleryViewItems,
@@ -65,19 +65,19 @@ def view_items(
     )
 
 
-@router.get("/sources", response_model=list[GallerySourceCount])
+@router.get("/checkpoints", response_model=list[GalleryCheckpointCount])
 @database_handler
-def view_sources(
+def view_checkpoints(
     request: Request,
     session: Annotated[Session, Depends(get_db, scope="function")],
     context: Annotated[AuthContext, Depends(require_ready_user)],
     filters: Annotated[GalleryFilters, Depends(gallery_filters)],
     collection_id: str | None = None,
-) -> list[GallerySourceCount]:
-    """How many generations each generation source has in one gallery view, newest first."""
+) -> list[GalleryCheckpointCount]:
+    """How many generations each checkpoint has in one gallery view, newest first."""
 
     container = get_container(request)
-    return GalleryService(container.generations, container.collections).source_counts(
+    return GalleryService(container.generations, container.collections).checkpoint_counts(
         session,
         context.user.id,
         GallerySelectionScope(

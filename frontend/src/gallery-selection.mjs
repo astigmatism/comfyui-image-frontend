@@ -3,7 +3,7 @@ import { pushSelectionToComfyUI } from "./comfyui-push.mjs";
 import { icon } from "./icons.mjs";
 import { collectionSubtree, collectionTreeRows, escapeHtml } from "./lib.mjs";
 import { favoritesMode, galleryFilterActive, galleryFilterSignature, galleryGenerationMatches, galleryViewChecked, galleryViewKeys, galleryViewParameters, galleryViewScope } from "./gallery-view.mjs";
-import { sourceInventoryUrl, sourceSelectionScope } from "./gallery-sources.mjs";
+import { checkpointInventoryUrl, checkpointSelectionScope } from "./gallery-checkpoints.mjs";
 
 const terminal = new Set(["succeeded", "cancelled_with_artifacts", "cancelled_without_artifacts", "failed_with_artifacts", "failed_without_artifacts", "interrupted"]);
 const plural = (count, word) => `${count} ${word}${count === 1 ? "" : "s"}`;
@@ -102,7 +102,7 @@ export function bindGallerySelection(root, { getState, refresh, notify, openReru
   const groupMembers = new Map();
   // Which generation IDs each By-source section has contributed to the selection, so its checkbox
   // can tell a whole source from part of one.
-  const sourceMembers = new Map();
+  const checkpointMembers = new Map();
   const selectionState = () => ({ ...getState(), selectionGenerations: [...extraGenerations.values()] });
   const cards = () => [...root.querySelectorAll("#gallery [data-gallery-card]")];
   const dialogs = () => [...root.querySelectorAll(".gallery-bulk-dialog")];
@@ -180,21 +180,21 @@ export function bindGallerySelection(root, { getState, refresh, notify, openReru
 
   // One source, whole: the server answers with exactly the cards that belong to that source under
   // this view's filters, so a source is selected completely whether or not its history is loaded.
-  // A source on its own can be larger than the explicit-ID cap, and then the selection carries that
-  // source's scope snapshot instead — the same escape hatch the whole-view header uses.
-  async function selectSource(key) {
+  // A checkpoint on its own can be larger than the explicit-ID cap, and then the selection carries
+  // that checkpoint's scope snapshot instead — the same escape hatch the whole-view header uses.
+  async function selectCheckpoint(key) {
     if (busy || viewBusy) return;
     const state = getState();
     const request = ++viewRequest;
     const requestedRoute = viewRoute();
-    const restoreFocus = () => root.querySelector(`[data-source-select="${CSS.escape(key)}"]`)?.focus({ preventScroll: true });
+    const restoreFocus = () => root.querySelector(`[data-checkpoint-select="${CSS.escape(key)}"]`)?.focus({ preventScroll: true });
     viewBusy = true;
     sync();
     let result = null;
     try {
-      result = await api(sourceInventoryUrl(state, key));
+      result = await api(checkpointInventoryUrl(state, key));
     } catch (error) {
-      if (request === viewRequest && requestedRoute === viewRoute()) notify(error.message || "Could not load this generation source. Try again.", "error");
+      if (request === viewRequest && requestedRoute === viewRoute()) notify(error.message || "Could not load the generations for this checkpoint. Try again.", "error");
     }
     if (request !== viewRequest || requestedRoute !== viewRoute()) return;
     viewBusy = false;
@@ -203,15 +203,15 @@ export function bindGallerySelection(root, { getState, refresh, notify, openReru
       const whole = keys.length > 0 && keys.every((item) => selected.has(item));
       if (whole) {
         for (const item of keys) { selected.delete(item); extraGenerations.delete(item.slice("generation:".length)); }
-        sourceMembers.delete(key);
-        if (selectedScope?.source_key === key) selectedScope = null;
+        checkpointMembers.delete(key);
+        if (selectedScope?.checkpoint_key === key) selectedScope = null;
       } else {
         const next = new Set([...selected, ...keys]);
         if (next.size > 500 && selected.size) notify("Select at most 500 items at a time. Clear some selections first.", "error");
         else {
-          if (next.size > 500) selectedScope = sourceSelectionScope(state, key);
+          if (next.size > 500) selectedScope = checkpointSelectionScope(state, key);
           selected = next;
-          sourceMembers.set(key, new Set(result.generations.map((item) => item.id)));
+          checkpointMembers.set(key, new Set(result.generations.map((item) => item.id)));
           for (const item of result.generations) extraGenerations.set(item.id, item);
         }
       }
@@ -225,7 +225,7 @@ export function bindGallerySelection(root, { getState, refresh, notify, openReru
     const state = getState();
     const currentRoute = viewRoute();
     if (!state.session || route !== currentRoute) {
-      selected.clear(); extraGenerations.clear(); groupMembers.clear(); sourceMembers.clear(); selecting = false; anchor = null; route = currentRoute;
+      selected.clear(); extraGenerations.clear(); groupMembers.clear(); checkpointMembers.clear(); selecting = false; anchor = null; route = currentRoute;
       inventoryController?.abort(); inventoryController = null;
       inventory = null; inventorySignature = null; selectedScope = null; inventoryError = false;
       viewBusy = false; viewRequest += 1;
@@ -250,10 +250,10 @@ export function bindGallerySelection(root, { getState, refresh, notify, openReru
         for (const id of [...members]) if (!visibleKeys.has(`generation:${id}`) && !extraGenerations.has(id)) members.delete(id);
       }
       for (const [id, members] of [...groupMembers]) if (!members.size) groupMembers.delete(id);
-      for (const members of sourceMembers.values()) {
+      for (const members of checkpointMembers.values()) {
         for (const id of [...members]) if (!visibleKeys.has(`generation:${id}`) && !extraGenerations.has(id)) members.delete(id);
       }
-      for (const [id, members] of [...sourceMembers]) if (!members.size) sourceMembers.delete(id);
+      for (const [id, members] of [...checkpointMembers]) if (!members.size) checkpointMembers.delete(id);
     }
     selecting = selected.size > 0;
     for (const card of visibleCards) {
@@ -269,11 +269,11 @@ export function bindGallerySelection(root, { getState, refresh, notify, openReru
       const count = [...ids].filter((id) => selected.has(`generation:${id}`)).length;
       group.querySelector("[data-prompt-group-select]")?.setAttribute("aria-checked", count === 0 ? "false" : count === Number(group.dataset.groupCount) ? "true" : "mixed");
     }
-    // A source's own count is the server's, so a section only reads as fully selected once every
-    // generation it holds is in the selection, loaded or not.
-    for (const section of root.querySelectorAll("[data-source-group]")) {
-      const control = section.querySelector("[data-source-select]");
-      const ids = new Set([...(sourceMembers.get(section.dataset.sourceGroup) || []), ...[...section.querySelectorAll('[data-gallery-card="generation"]')].map((card) => card.dataset.generationId)]);
+    // A checkpoint's own count is the server's, so a section only reads as fully selected once
+    // every generation it holds is in the selection, loaded or not.
+    for (const section of root.querySelectorAll("[data-checkpoint-group]")) {
+      const control = section.querySelector("[data-checkpoint-select]");
+      const ids = new Set([...(checkpointMembers.get(section.dataset.checkpointGroup) || []), ...[...section.querySelectorAll('[data-gallery-card="generation"]')].map((card) => card.dataset.generationId)]);
       const count = [...ids].filter((id) => selected.has(`generation:${id}`)).length;
       control?.setAttribute("aria-checked", count === 0 ? "false" : count === Number(section.dataset.groupCount) ? "true" : "mixed");
       control?.setAttribute("aria-busy", String(viewBusy));
@@ -512,9 +512,9 @@ export function bindGallerySelection(root, { getState, refresh, notify, openReru
     if (event.target.closest("[data-select-view]")) {
       event.preventDefault(); event.stopImmediatePropagation(); void selectView(); return;
     }
-    const source = event.target.closest("[data-source-select]");
-    if (source) {
-      event.preventDefault(); event.stopImmediatePropagation(); void selectSource(source.dataset.sourceSelect); return;
+    const checkpoint = event.target.closest("[data-checkpoint-select]");
+    if (checkpoint) {
+      event.preventDefault(); event.stopImmediatePropagation(); void selectCheckpoint(checkpoint.dataset.checkpointSelect); return;
     }
     const action = event.target.closest("[data-bulk-action]")?.dataset.bulkAction;
     const card = event.target.closest("#gallery [data-gallery-card]");

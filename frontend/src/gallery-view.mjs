@@ -42,11 +42,11 @@ export function checkpointRankFilterMarkup(state) {
 // Each layout answer a different question about the same cards: which prompt made them, what order
 // they arrived in, and which generation source produced them. Only one is pressed at a time, and the
 // choice belongs to this browser alone.
-const GALLERY_LAYOUT_LABELS = { grouped: "Grouped", classic: "Classic", sources: "By source" };
+const GALLERY_LAYOUT_LABELS = { grouped: "Grouped", classic: "Classic", checkpoints: "By checkpoint" };
 const GALLERY_LAYOUT_HINTS = {
   grouped: "Group repeat generations of the same prompt",
   classic: "List every generation newest first in one grid",
-  sources: "Group every generation by the generation source that produced it",
+  checkpoints: "Group every generation by the checkpoint that produced it",
 };
 
 export function galleryLayoutMarkup(layout = "grouped") {

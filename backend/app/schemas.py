@@ -108,9 +108,10 @@ class ExpectationSettings(APIModel):
 
 class SharedSettings(APIModel):
     # `grouped` sections the view by prompt, `classic` lists every generation in one grid, and
-    # `sources` sections it by generation source. A browser keeps its own choice and the account
-    # value only seeds a browser that has never chosen, so one browser never restyles another.
-    gallery_layout: Literal["grouped", "classic", "sources"] = "grouped"
+    # `checkpoints` sections it by the checkpoint that made each image. A browser keeps its own
+    # choice and the account value only seeds a browser that has never chosen, so one browser never
+    # restyles another.
+    gallery_layout: Literal["grouped", "classic", "checkpoints"] = "grouped"
     prompt_generation: PromptGenerationSettings = Field(default_factory=PromptGenerationSettings)
     active_source: str | None = None
     sources: dict[str, SourceSettings] = Field(default_factory=dict)
@@ -131,6 +132,14 @@ class SharedSettings(APIModel):
         default_factory=ExpectationSettings
     )
     max_generations: int | None = Field(default=200, ge=1, le=1_000_000)
+
+    @field_validator("gallery_layout", mode="before")
+    @classmethod
+    def upgrade_gallery_layout_name(cls, value: Any) -> Any:
+        # The third layout grouped by published source before it grouped by checkpoint. A browser
+        # that chose it stores the old name, and a tab still running the previous bundle keeps
+        # sending it, so the value upgrades on read rather than being rejected or dropped.
+        return "checkpoints" if value == "sources" else value
 
     @field_validator("assistant_model", mode="before")
     @classmethod
@@ -671,20 +680,21 @@ class GenerationPage(APIModel):
 CheckpointRank = Literal["A", "B", "C", "D", "F"]
 
 
-# One generation source of the By-source gallery layout: the published source's stable key, or the
-# retained workflow name of a generation accepted before publication integration recorded one.
-# Both spellings are opaque on the wire, and `gallery_filters.source_group_expression()` produces
-# exactly these values, so every group a browser renders can be named back to the server.
-SOURCE_GROUP_KEY_PATTERN = r"^(?:[a-f0-9]{64}|name:[^\x00-\x1f]{1,255})$"
+# One checkpoint of the By-checkpoint gallery layout: the opaque checkpoint identity recorded when a
+# generation was accepted, or `unkeyed` for the generations that were accepted before checkpoint
+# identity existed. Both spellings are opaque on the wire, and
+# `gallery_filters.checkpoint_group_expression()` produces exactly these values, so every group a
+# browser renders can be named back to the server.
+CHECKPOINT_GROUP_KEY_PATTERN = r"^(?:cp1_[a-f0-9]{64}|unkeyed)$"
 
 
 class GalleryFilters(APIModel):
     favorites_only: bool = False
     unfavorited_only: bool = False
     excluded_checkpoint_ranks: list[CheckpointRank] = Field(default_factory=list)
-    # Restricts a view to one generation source, which is how a By-source section resolves its
-    # complete membership and its whole-source selection.
-    source_key: str | None = Field(default=None, pattern=SOURCE_GROUP_KEY_PATTERN)
+    # Restricts a view to one checkpoint, which is how a By-checkpoint section resolves its complete
+    # membership and its whole-checkpoint selection.
+    checkpoint_key: str | None = Field(default=None, pattern=CHECKPOINT_GROUP_KEY_PATTERN)
 
     @model_validator(mode="after")
     def validate_filters(self) -> GalleryFilters:
@@ -699,14 +709,14 @@ class GalleryFilters(APIModel):
             self.favorites_only
             or self.unfavorited_only
             or self.excluded_checkpoint_ranks
-            or self.source_key
+            or self.checkpoint_key
         )
 
 
-class GallerySourceCount(APIModel):
-    """One generation source present in a gallery view, newest activity first."""
+class GalleryCheckpointCount(APIModel):
+    """One checkpoint present in a gallery view, newest activity first."""
 
-    source_key: str = Field(pattern=SOURCE_GROUP_KEY_PATTERN)
+    checkpoint_key: str = Field(pattern=CHECKPOINT_GROUP_KEY_PATTERN)
     generation_count: int
 
 

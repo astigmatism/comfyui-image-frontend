@@ -6005,13 +6005,15 @@ tr:last-child td {
 .prompt-group-select[aria-checked="mixed"] .prompt-group-check::after { content: '−'; font-size: 13px; }
 .prompt-group-select[aria-checked="true"], .prompt-group-select[aria-checked="mixed"] { color: #e0e8f2; }
 .prompt-group-more { margin-top: 12px; font-size: 12px; }
-/* The By-source layout reuses every prompt-group primitive and names its section outright: there
-   the source is the subject, where a prompt group's header describes a prompt change. */
-.gallery-grid.has-source-groups { display: block; }
-.source-group + .source-group { margin-top: 27px; }
-.source-group-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #cdd8e4; font-weight: 600; }
-.source-group-loaded { display: block; color: #74869a; }
-@media (max-width: 480px) { .source-group-name { max-width: 58vw; } }
+/* The By-checkpoint layout reuses every prompt-group primitive and names its section outright: there
+   the model is the subject, where a prompt group's header describes a prompt change. A checkpoint is
+   named after a model file, so its name truncates rather than pushing the count and selection
+   control out of the header. */
+.gallery-grid.has-checkpoint-groups { display: block; }
+.checkpoint-group + .checkpoint-group { margin-top: 27px; }
+.checkpoint-group-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #cdd8e4; font-weight: 600; }
+.checkpoint-group-loaded { display: block; color: #74869a; }
+@media (max-width: 480px) { .checkpoint-group-name { max-width: 58vw; } }
 .prompt-group-preview { position: fixed; z-index: 80; width: min(390px, calc(100vw - 24px)); max-height: calc(100dvh - 24px); overflow: auto; padding: 17px; color: #e0e8f2; background: #131e2b; border: 1px solid #3a4e65; border-radius: 12px; box-shadow: 0 12px 34px rgb(0 0 0 / 40%); font-size: 13px; line-height: 1.6; }
 .prompt-group-preview > header { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .prompt-group-preview .icon-button { min-width: 28px; min-height: 28px; padding: 0; }

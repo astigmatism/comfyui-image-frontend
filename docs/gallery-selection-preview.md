@@ -22,7 +22,7 @@ these Unsplash samples: [mountain](https://images.unsplash.com/photo-14648227590
 
 ## Try the interaction
 
-Use **Grouped / Classic / By source** beside Favorites to change the gallery layout. Grouped is the default, and
+Use **Grouped / Classic / By checkpoint** beside Favorites to change the gallery layout. Grouped is the default, and
 the choice — like the **Gallery scale** slider next to it — belongs to the browser it was made in: it
 is still there after a reload or a walk into a folder and back, and a second browser keeps its own.
 Classic keeps the existing
@@ -37,16 +37,20 @@ checkbox. Switching layouts
 preserves selection, while new arrivals stay unselected. Classic also resumes any history skipped
 by collapsed prompt groups. Changing location or either filter clears selection.
 
-**By source** gathers the generations of one published workflow into one section, whatever prompt or
-settings they used. A section is the workflow itself, so republishing it — or posting an updated
-version — keeps its generations together instead of splitting them; the label is the workflow's
-current display name. Each header counts that source in the open view and, until its history has
-scrolled past, adds how much of it is on screen. **Select source** takes the whole source, including
-generations that were never loaded, and clicking it again gives them back; a second source adds
-itself to the selection rather than replacing it, which is how a whole workflow gets copied out to
-the clipboard or moved in one gesture. Collapse closes a section's thumbnails and keeps its
-selection. This sample's sixteen generations were all accepted from one workflow, so it opens as a
-single section; a history with more than one published workflow splits, newest activity first.
+**By checkpoint** gathers the generations made by one model into one section, whatever prompt,
+workflow, or settings they used. A section is the checkpoint itself, identified by the private
+binding it resolved to when the generation was accepted, so the same model offered by four different
+published workflows stays one section while two models offered by one workflow split in two.
+Relabelling a published choice renames a section without splitting or merging it. A generation
+accepted before the app recorded a checkpoint has none to name, and its section says **No checkpoint
+recorded** instead of guessing one. Each header counts that checkpoint in the open view and, until
+its history has scrolled past, adds how much of it is on screen. **Select checkpoint** takes the
+whole checkpoint, including generations that were never loaded, and clicking it again gives them
+back; a second checkpoint adds itself to the selection rather than replacing it, which is how every
+image one model made gets copied out to the clipboard or moved in one gesture. Collapse closes a
+section's thumbnails and keeps its selection. This sample's sixteen generations were all accepted
+with one checkpoint, so it opens as a single section; a history with more than one model splits,
+newest activity first.
 
 The five **A / B / C / D / F** buttons beside Favorites start enabled. Their controls are currently
 withdrawn from the toolbar, so this describes the filtering that stays in force behind them and what
@@ -119,13 +123,14 @@ selected or while a Favorites or rank filter hides folder tiles.
 
 Blue checks and outlines identify selected cards; existing gold favorite indicators remain
 distinct. In Grouped view, **Select loaded** applies to loaded cards, while **Select group** includes
-unloaded members. By source keeps that shape — **Select loaded** for the cards on screen, and
-**Select source** in each header for that source's full membership, unloaded members included.
+unloaded members. By checkpoint keeps that shape — **Select loaded** for the cards on screen, and
+**Select checkpoint** in each header for that checkpoint's full membership, unloaded members
+included.
 Classic's toolbar and Cmd/Ctrl+A use the full view. The API accepts up to 500
 unscoped explicit IDs per request; oversized groups show a limit message without selecting a partial
 group. Classic sends a fixed list of selected IDs with a collection scope, allowing larger selections
-without including later arrivals; a source too big for the list does the same with its own source
-scope. The server validates ownership and current scope before bulk actions.
+without including later arrivals; a checkpoint too big for the list does the same with its own
+checkpoint scope. The server validates ownership and current scope before bulk actions.
 Ordinary card controls for
 details, download, favorite, recall, preview preference and rename remain available outside
 selection mode; individual card Move/Delete controls have been replaced by selection.
@@ -161,10 +166,11 @@ Classic layout and whole-view selection are covered by `backend/tests/integratio
 `frontend/test/gallery-view.test.mjs`, and `frontend/e2e/gallery-view.spec.mjs`. These include unloaded
 membership, exclusions, bulk operations over 500 cards, scoped downloads, Favorites, ownership,
 saved layout and scale, pagination after collapse, new arrivals, keyboard controls, and toolbar bounds.
-By-source grouping has its own coverage in `backend/tests/integration/test_gallery_sources.py`,
-`frontend/test/gallery-sources.test.mjs`, and the same Playwright spec: one section per published
-source across republishes, unrecorded sources kept apart by the name they retained, per-source counts
-under every filter, source-scoped pages, inventories and bulk selections, and ownership.
+By-checkpoint grouping has its own coverage in `backend/tests/integration/test_gallery_checkpoints.py`,
+`frontend/test/gallery-checkpoints.test.mjs`, and the same Playwright spec: one section per model
+however many workflows offered it, one workflow holding several models splitting into sections,
+generations with no recorded checkpoint sharing one honest section, per-checkpoint counts under every
+filter, checkpoint-scoped pages, inventories and bulk selections, and ownership.
 
 For a native preview, configure `CIF_DATA_DIR`, `CIF_DATABASE_PATH`, `CIF_FRONTEND_DIST`,
 `CIF_PREVIEW_ASSETS`, `CIF_PREVIEW_HOST=127.0.0.1`, and `CIF_PREVIEW_PORT`, then run
