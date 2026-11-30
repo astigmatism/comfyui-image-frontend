@@ -438,7 +438,8 @@ them. They resolve only to current validated publications and do not restore leg
 | `PUT` | `/api/collections/order` | Rewrite the order of one parent's direct children from a complete permutation |
 | `DELETE` | `/api/collections/{id}` | Recursively delete a collection subtree and its generations; `202` while active deletion reconciles |
 | `POST` | `/api/generations/{id}/move` | Move an owned generation to a collection or to unfiled root |
-| `GET` | `/api/gallery/items?collection_id=&favorites_only=&unfavorited_only=` | Whole-view inventory of one gallery view, for selecting everything including unloaded items |
+| `GET` | `/api/gallery/items?collection_id=&favorites_only=&unfavorited_only=&source_key=` | Whole-view inventory of one gallery view, for selecting everything including unloaded items |
+| `GET` | `/api/gallery/sources?collection_id=&favorites_only=&unfavorited_only=` | How many generations each published source holds in one gallery view, newest activity first |
 | `POST` | `/api/gallery/transfer` | Move or copy a mixed selection of generations and collection subtrees |
 | `POST` | `/api/gallery/delete` | Delete a mixed selection using the existing cancellation and cleanup lifecycle |
 | `POST` | `/api/gallery/favorite` | Add explicitly selected image and folder cards to Favorites |
@@ -510,6 +511,18 @@ filtered gallery view shows generation cards only: a folder would carry contents
 filter. New arrivals are never added to a selection retroactively; the snapshot is what the client
 selected.
 
+`GET /api/gallery/sources` answers the same membership question per published source: it returns
+`[{ "source_key": "…", "generation_count": 26 }, …]`, ordered by each source's newest generation,
+under exactly the filters the query names — so a section's count never claims more than the view it
+is drawn in, and a source with nothing left in the view is absent rather than zero. `source_key` is
+the stable identity of a published workflow (hex `sha256` of the ComfyUI instance and source IDs),
+so one workflow stays one section however often it is republished; the per-revision
+`publication_id` on a generation summary names an immutable snapshot and would split it. A
+generation that recorded no source — one accepted before publications were recorded — groups under
+`name:<retained workflow name>`, keeping two old workflows apart. Both forms are valid `source_key`
+filters on gallery pages, view inventories, prompt-group member pages, and selection scopes, where
+they restrict the view to that one source; anything else returns 422 `invalid_scope`.
+
 Gallery pages (`GET /api/generations`), view inventories, and prompt-group member pages accept
 repeated `excluded_checkpoint_ranks` query parameters, for example
 `excluded_checkpoint_ranks=C&excluded_checkpoint_ranks=D&excluded_checkpoint_ranks=F`.
@@ -521,9 +534,9 @@ Prompt groups retain their original boundaries and comparisons while reporting m
 and returning matching members. Group selection's 500-card limit applies to matching members.
 
 A selection may carry that view as an explicit `scope` (`collection_id`, `favorites_only`,
-`unfavorited_only`, `excluded_checkpoint_ranks`). The server re-validates the snapshot before mutating anything and returns 409
+`unfavorited_only`, `source_key`, `excluded_checkpoint_ranks`). The server re-validates the snapshot before mutating anything and returns 409
 `selection_changed` when an item has moved, is pending delete, no longer matches the scope's
-favorite or rank filter, or — for any filtered scope — when the request names a folder at all. A scope
+favorite, source, or rank filter, or — for any filtered scope — when the request names a folder at all. A scope
 requesting both filters is rejected as 422.
 
 `POST /api/gallery/transfer` also takes `operation` (`"move"` or `"copy"`) and `collection_id`
@@ -949,7 +962,7 @@ The transcription request is multipart with one `file` field whose media type is
 | `PUT` | `/api/collections/{id}/favorite` | Idempotently bookmark an owned collection; returns updated `Collection` |
 | `DELETE` | `/api/collections/{id}/favorite` | Remove collection bookmark; returns `204` |
 | `GET` | `/api/preferences` | Read owner gallery scale/layout and checkpoint tiers; legacy source rating/color fields remain for stored-data compatibility |
-| `PUT` | `/api/preferences` | Persist a scale from 0 through 100, a grouped/classic layout, and/or account-wide checkpoint ranks; legacy source rating/color updates remain accepted |
+| `PUT` | `/api/preferences` | Persist a scale from 0 through 100, a grouped, classic, or by-source layout, and/or account-wide checkpoint ranks; legacy source rating/color updates remain accepted |
 
 `gallery_scale` and `settings.gallery_layout` are the account's copy of the gallery view, which
 seeds a browser that has never chosen one; while it holds no view of its own a browser echoes those

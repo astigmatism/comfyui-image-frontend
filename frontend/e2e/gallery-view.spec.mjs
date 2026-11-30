@@ -8,10 +8,20 @@ async function fixture(page, { count = 525, activity = false, folderPreviews = t
   const settings = { gallery_layout: "grouped", prompt_generation: { enabled: false, active_source: null, sources: {} }, active_source: null, runtime_id: null, sources: {}, model_selections: {}, quantity: 1, control_sections: {}, recent_resolutions: {}, creative_direction: "", assistant_mode: "refine", assistant_think: true, assistant_instructions: {}, use_creative_direction: false, max_generations: 200 };
   let preferences = { settings_initialized: true, settings, revision: 1, gallery_scale: 20, checkpoint_tiers: {} };
   const folders = [{ id: "folder", parent_id: null, name: "Landscapes", generation_count: 3, previews: [], is_favorite: true, previews_enabled: folderPreviews }];
+  // Three generation sources, one of them recording nothing — the shape a real history has after
+  // the publication migration left its oldest rows alone.
+  const sources = [
+    { source_key: "a".repeat(64), workflow_display_name: "Portrait v2" },
+    { source_key: "b".repeat(64), workflow_display_name: "Landscape v1" },
+    { source_key: null, workflow_display_name: "Legacy Paint" },
+  ];
+  const sourceOf = (item) => sources.find((source) => (source.source_key || `name:${source.workflow_display_name}`) === (item.source_key || `name:${item.workflow_display_name}`));
+  const groupKey = (item) => item.source_key || `name:${item.workflow_display_name}`;
   const generation = (index) => ({
     id: `g${index}`, collection_id: null, status: "succeeded", is_favorite: index % 3 === 0,
     image_count: 1, accepted_at: new Date(Date.UTC(2026, 8, 24, 0, 0, -index)).toISOString(),
     prompt_fingerprint: index < 100 ? "A" : "B", expected_width: index % 2 ? 512 : 1024, expected_height: index % 2 ? 1024 : 512,
+    ...sources[Math.abs(index) % sources.length],
     display_artifact: { id: `a${index}`, kind: "image", thumbnail_url: `/api/artifacts/a${index}/thumbnail`, content_url: `/api/artifacts/a${index}/content` },
   });
   data.items = Array.from({ length: count }, (_, index) => generation(index));
@@ -35,12 +45,23 @@ async function fixture(page, { count = 525, activity = false, folderPreviews = t
       if (data.failInventory) return route.fulfill({ status: 503, json: { error: { message: "Unavailable" } } });
       const favorites = url.searchParams.get("favorites_only") === "true";
       const unfavorited = url.searchParams.get("unfavorited_only") === "true";
-      const matches = (item) => (favorites ? item.is_favorite : unfavorited ? !item.is_favorite : true);
+      const source = url.searchParams.get("source_key");
+      // A source-keyed request is one section's whole membership, loaded or not.
+      const matches = (item) => (favorites ? item.is_favorite : unfavorited ? !item.is_favorite : true) && (!source || groupKey(item) === source);
       // A filtered view lists generation cards only, so it carries no folders.
       result = {
         generations: [...data.arrivals, ...data.items].filter(matches),
         collection_ids: favorites || unfavorited ? [] : folders.map((item) => item.id),
       };
+    } else if (path === "/api/gallery/sources") {
+      const favorites = url.searchParams.get("favorites_only") === "true";
+      const unfavorited = url.searchParams.get("unfavorited_only") === "true";
+      const counts = new Map();
+      for (const item of data.items) {
+        if (!(favorites ? item.is_favorite : unfavorited ? !item.is_favorite : true)) continue;
+        counts.set(groupKey(item), (counts.get(groupKey(item)) || 0) + 1);
+      }
+      result = [...counts].map(([source_key, generation_count]) => ({ source_key, generation_count }));
     } else if (path.endsWith("/lookup")) {
       result = request.postDataJSON().generation_ids.map((id) => ({ generation_id: id, group: { id: Number(id.slice(1)) < 100 ? "g0" : "g100", generation_count: Number(id.slice(1)) < 100 ? Math.min(count, 100) : count - 100, previous_generation_id: null, after_cursor: Number(id.slice(1)) < 100 ? "100" : String(count) } }));
     } else if (/^\/api\/generations\/[^/]+$/.test(path)) result = [...data.arrivals, ...data.items].find((item) => item.id === path.split("/").at(-1));
@@ -72,6 +93,56 @@ async function fixture(page, { count = 525, activity = false, folderPreviews = t
 
 const all = (page) => page.getByRole("checkbox", { name: "Select all items in this view" });
 const selectedCount = (page) => page.locator("#gallery-selection-toolbar .selection-count");
+
+test("by source gathers one published workflow's generations, loaded or not, and selects them whole", async ({ page }) => {
+  const data = await fixture(page, { count: 60 });
+  await page.evaluate(() => { window.originalCard = document.querySelector('[data-gallery-card="generation"]'); });
+  await page.getByRole("button", { name: "By source", exact: true }).click();
+  // Three sections in newest-activity order, named by the workflow that made them. The oldest
+  // generations recorded no source, and their own retained name says so without inventing one.
+  const sections = page.locator(".source-group");
+  await expect(sections).toHaveCount(3);
+  await expect(sections.locator(".source-group-name")).toHaveText(["Portrait v2", "Landscape v1", "Unknown source — Legacy Paint"]);
+  await expect(sections.first().locator(".prompt-group-count")).toContainText("20 generations");
+  await expect(sections.first().locator(".source-group-loaded")).toHaveText("8 of 20 loaded · keep scrolling for more");
+  // A layout switch re-reads the same cards; it does not rebuild the gallery.
+  expect(await page.evaluate(() => window.originalCard.isConnected)).toBe(true);
+  // Collapse closes the thumbnails and keeps the header, including its selection control.
+  const grid = sections.first().locator(".prompt-group-grid");
+  await expect(grid).toBeVisible();
+  await sections.first().getByRole("button", { name: "Collapse Portrait v2" }).click();
+  await expect(grid).toBeHidden();
+  await expect(sections.first().getByRole("checkbox", { name: "Select all 20 generations from Portrait v2" })).toBeVisible();
+  await sections.first().getByRole("button", { name: "Expand Portrait v2" }).click();
+  await expect(grid).toBeVisible();
+  // One click takes the whole source, including the twelve generations no page has loaded yet.
+  const firstSelect = sections.first().getByRole("checkbox", { name: "Select all 20 generations from Portrait v2" });
+  await firstSelect.click();
+  await expect(selectedCount(page)).toHaveText("20 selected");
+  await expect(firstSelect).toHaveAttribute("aria-checked", "true");
+  // A second source joins it instead of replacing it, and taking the first one out again leaves
+  // exactly the second source's twenty.
+  const secondSelect = sections.nth(1).getByRole("checkbox", { name: "Select all 20 generations from Landscape v1" });
+  await secondSelect.click();
+  await expect(selectedCount(page)).toHaveText("40 selected");
+  await firstSelect.click();
+  await expect(firstSelect).toHaveAttribute("aria-checked", "false");
+  await expect(selectedCount(page)).toHaveText("20 selected");
+  await firstSelect.click();
+  await expect(selectedCount(page)).toHaveText("40 selected");
+  await page.locator('#gallery-selection-toolbar [data-bulk-action="favorite"]').click();
+  await expect.poll(() => data.operations.length).toBe(1);
+  // Both sources went, every generation they hold — the two pages that never loaded included —
+  // and nothing of the third. The IDs fit the explicit cap, so no scope snapshot carries them.
+  const portraitAndLandscape = new Set([...Array(60).keys()].filter((index) => index % 3 !== 2).map((index) => `g${index}`));
+  expect(new Set(data.operations[0].generation_ids)).toEqual(portraitAndLandscape);
+  expect(data.operations[0].scope).toBeUndefined();
+  // The view is this browser's own choice, like the other two layouts.
+  await expect.poll(() => storedView(page)).toBe(JSON.stringify({ layout: "sources", scale: 20 }));
+  await page.reload();
+  await expect(page.getByRole("button", { name: "By source", exact: true })).toHaveAttribute("aria-pressed", "true");
+  await expect(page.locator(".source-group")).toHaveCount(3);
+});
 
 test("classic selection spans unloaded cards, supports exclusions, and persists layout and scale", async ({ page }) => {
   const data = await fixture(page);

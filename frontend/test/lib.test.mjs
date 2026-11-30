@@ -38,6 +38,7 @@ import {
   formatTimelineMonth,
   formatGalleryView,
   normalizeGalleryScale,
+  normalizeGalleryLayout,
   normalizeThumbnailScale,
   parseGalleryView,
   generationSourceModelVariant,
@@ -666,6 +667,13 @@ test("a browser's own gallery view round-trips and refuses anything else", () =>
   assert.deepEqual(parseGalleryView(JSON.stringify({ layout: "grouped", scale: 4_000 })), { layout: "grouped", scale: 100 });
   assert.deepEqual(parseGalleryView(JSON.stringify({ layout: "anything", scale: 45 })), null);
   assert.equal(formatGalleryView({ layout: "classic", scale: 4_000 }), JSON.stringify({ layout: "classic", scale: 100 }));
+  // By source is the third layout a browser may have chosen for itself, and it round-trips like
+  // the other two; anything else a later or edited storage write claims stays "never chosen".
+  assert.deepEqual(parseGalleryView(formatGalleryView({ layout: "sources", scale: 30 })), { layout: "sources", scale: 30 });
+  assert.equal(formatGalleryView({ layout: "by-source", scale: 30 }), JSON.stringify({ layout: "grouped", scale: 30 }));
+  assert.equal(normalizeGalleryLayout("sources"), "sources");
+  assert.equal(normalizeGalleryLayout("classic"), "classic");
+  assert.equal(normalizeGalleryLayout(undefined), "grouped");
   assert.equal(normalizeGalleryScale(undefined), DEFAULT_GALLERY_SCALE);
   assert.equal(normalizeGalleryScale("62.4"), 62);
 });

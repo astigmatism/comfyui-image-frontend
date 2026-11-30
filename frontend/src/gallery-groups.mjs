@@ -158,7 +158,9 @@ export function bindGalleryGroups(root, { getState, render, appendMembers, notif
     if (active && !active.isConnected) closePreview();
     const state = getState();
     if (!state.session?.authenticated) return;
-    if (state.galleryLayout === "classic") {
+    // The prompt-group lookup serves one layout: classic lists cards plainly and by-source groups
+    // them by generation source, so neither asks which prompt made them.
+    if (state.galleryLayout !== "grouped") {
       controller?.abort(); closePreview(); clearTimeout(retryTimer); signature = null;
       return;
     }

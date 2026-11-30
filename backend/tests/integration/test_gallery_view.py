@@ -249,13 +249,23 @@ def test_gallery_layout_preference_default_validation_and_persistence(app_client
     )
     assert saved.status_code == 200, saved.text
     assert client.get("/api/preferences").json()["settings"]["gallery_layout"] == "classic"
+    by_source = client.put(
+        "/api/preferences",
+        headers={"X-CSRF-Token": csrf(client)},
+        json={
+            "settings": {**prefs["settings"], "gallery_layout": "sources"},
+            "expected_revision": saved.json()["revision"],
+        },
+    )
+    assert by_source.status_code == 200, by_source.text
+    assert client.get("/api/preferences").json()["settings"]["gallery_layout"] == "sources"
     assert (
         client.put(
             "/api/preferences",
             headers={"X-CSRF-Token": csrf(client)},
             json={
                 "settings": {"gallery_layout": "masonry"},
-                "expected_revision": saved.json()["revision"],
+                "expected_revision": by_source.json()["revision"],
             },
         ).status_code
         == 422

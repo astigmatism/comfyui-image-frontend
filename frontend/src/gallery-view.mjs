@@ -1,4 +1,4 @@
-import { CHECKPOINT_TIER_DEFINITIONS, checkpointRank } from "./lib.mjs";
+import { CHECKPOINT_TIER_DEFINITIONS, GALLERY_LAYOUTS, checkpointRank, escapeHtml, normalizeGalleryLayout } from "./lib.mjs";
 
 export function excludedCheckpointRanks(state) {
   return CHECKPOINT_TIER_DEFINITIONS.map(({ id }) => id).filter((id) => state?.excludedCheckpointRanks?.includes(id));
@@ -39,11 +39,19 @@ export function checkpointRankFilterMarkup(state) {
   return `<div class="checkpoint-rank-filter" role="group" aria-label="Visible model ranks"><div class="rank-filter-segments">${CHECKPOINT_TIER_DEFINITIONS.map(({ id }) => `<button type="button" class="rank-filter-button checkpoint-tier-${id}" data-action="toggle-checkpoint-rank-filter" data-checkpoint-rank="${id}" aria-label="Show rank ${id}" aria-pressed="${!excluded.includes(id)}" title="${excluded.includes(id) ? "Show" : "Hide"} images from rank ${id}${id === "C" ? " (includes unranked models)" : ""}">${id}</button>`).join("")}</div></div>`;
 }
 
+// Each layout answer a different question about the same cards: which prompt made them, what order
+// they arrived in, and which generation source produced them. Only one is pressed at a time, and the
+// choice belongs to this browser alone.
+const GALLERY_LAYOUT_LABELS = { grouped: "Grouped", classic: "Classic", sources: "By source" };
+const GALLERY_LAYOUT_HINTS = {
+  grouped: "Group repeat generations of the same prompt",
+  classic: "List every generation newest first in one grid",
+  sources: "Group every generation by the generation source that produced it",
+};
+
 export function galleryLayoutMarkup(layout = "grouped") {
-  return `<div class="gallery-layout-control" role="group" aria-label="Gallery layout">
-    <button type="button" data-action="set-gallery-layout" data-gallery-layout="grouped" aria-pressed="${layout !== "classic"}">Grouped</button>
-    <button type="button" data-action="set-gallery-layout" data-gallery-layout="classic" aria-pressed="${layout === "classic"}">Classic</button>
-  </div>`;
+  const current = normalizeGalleryLayout(layout);
+  return `<div class="gallery-layout-control" role="group" aria-label="Gallery layout">${GALLERY_LAYOUTS.map((value) => `<button type="button" data-action="set-gallery-layout" data-gallery-layout="${value}" aria-pressed="${value === current}" title="${escapeHtml(GALLERY_LAYOUT_HINTS[value])}">${escapeHtml(GALLERY_LAYOUT_LABELS[value])}</button>`).join("")}</div>`;
 }
 
 export function classicGalleryHeaderMarkup() {

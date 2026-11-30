@@ -617,9 +617,12 @@ export function scaleToLayout(value) {
 // second browser and a second account on this browser each keep the size and layout chosen there.
 export const GALLERY_VIEW_STORAGE_KEY = "cif.gallery-view.v1";
 export const DEFAULT_GALLERY_SCALE = 45;
+// The three gallery layouts, in the order the toolbar offers them: sections by prompt, one plain
+// grid, and sections by the generation source that produced each card.
+export const GALLERY_LAYOUTS = ["grouped", "classic", "sources"];
 
 export function normalizeGalleryLayout(value) {
-  return value === "classic" ? "classic" : "grouped";
+  return GALLERY_LAYOUTS.includes(value) ? value : "grouped";
 }
 
 export function normalizeGalleryScale(value) {
@@ -640,7 +643,7 @@ export function parseGalleryView(value) {
     return null;
   }
   if (!stored || typeof stored !== "object") return null;
-  if (stored.layout !== "grouped" && stored.layout !== "classic") return null;
+  if (!GALLERY_LAYOUTS.includes(stored.layout)) return null;
   if (stored.scale === null || stored.scale === "" || !Number.isFinite(Number(stored.scale))) return null;
   return { layout: stored.layout, scale: normalizeGalleryScale(stored.scale) };
 }

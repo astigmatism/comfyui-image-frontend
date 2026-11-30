@@ -38,12 +38,13 @@ from ..schemas import (
     GallerySelection,
     GallerySelectionGeneration,
     GallerySelectionScope,
+    GallerySourceCount,
     GalleryTransfer,
     GalleryTransferResult,
     GalleryViewItems,
 )
 from .collections import MAX_COLLECTION_DEPTH, CollectionService
-from .gallery_filters import gallery_filter_predicate
+from .gallery_filters import gallery_filter_predicate, source_group_expression
 from .generations import GenerationService
 
 logger = logging.getLogger(__name__)
@@ -167,6 +168,31 @@ class GalleryService:
             GallerySelectionGeneration.model_validate(row) for row in session.execute(query)
         ]
         return GalleryViewItems(generations=generations, collection_ids=folder_ids)
+
+    def source_counts(
+        self, session: Session, owner_id: str, scope: GallerySelectionScope
+    ) -> list[GallerySourceCount]:
+        """Every generation source present in one gallery view, newest activity first.
+
+        One aggregate over the same membership the view itself pages, so a By-source header states
+        how much of that source the browser has actually loaded, and a whole-source selection can be
+        offered before any of it is on screen.
+        """
+        if scope.collection_id is not None:
+            self.collections.get_owned(session, owner_id, scope.collection_id)
+        group = source_group_expression().label("source_key")
+        rows = session.execute(
+            select(group, func.count().label("generation_count"))
+            .where(
+                Generation.owner_id == owner_id,
+                Generation.collection_id == scope.collection_id,
+                Generation.pending_delete.is_(False),
+            )
+            .where(gallery_filter_predicate(session, owner_id, scope))
+            .group_by(group)
+            .order_by(func.max(Generation.accepted_at).desc(), group)
+        )
+        return [GallerySourceCount.model_validate(row) for row in rows]
 
     def _selected_items(
         self, session: Session, owner_id: str, payload: GallerySelection

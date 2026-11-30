@@ -17,7 +17,7 @@ async function mountSelection(page, { layout = "grouped", rerun = false } = {}) 
       session: { authenticated: true, user: { username: "selection", role: "user" }, app_title: "ImageGen V2" },
       galleryScale: 20, galleryLayout: layout, currentCollectionId: null, collectionsStatus: "ready", favoritesMode: "all",
       collections: [{ id: "folder", name: "Studies", parent_id: null, generation_count: 3 }, { id: "destination", name: "Archive", parent_id: null, generation_count: 0 }, { id: "child", name: "Winter", parent_id: "folder", generation_count: 1 }],
-      generations: Array.from({ length: 4 }, (_, index) => ({ id: `g${index}`, collection_id: null, status: "succeeded", accepted_at: `2026-09-11T12:0${4-index}:00Z`, image_count: index === 1 ? 3 : 1, is_favorite: index === 1, display_artifact: { id: `a${index}`, kind: "image", thumbnail_url: image, content_url: image, width: 512, height: 512 } })),
+      generations: Array.from({ length: 4 }, (_, index) => ({ id: `g${index}`, collection_id: null, status: "succeeded", accepted_at: `2026-09-11T12:0${4-index}:00Z`, image_count: index === 1 ? 3 : 1, is_favorite: index === 1, source_key: index % 2 ? "b".repeat(64) : "a".repeat(64), workflow_display_name: index % 2 ? "Landscape v1" : "Portrait v2", display_artifact: { id: `a${index}`, kind: "image", thumbnail_url: image, content_url: image, width: 512, height: 512 } })),
     };
     window.selectionFixtureState = state;
     const root = document.querySelector("#app");
@@ -25,7 +25,12 @@ async function mountSelection(page, { layout = "grouped", rerun = false } = {}) 
     const hover = bindGalleryCardHover(root);
     window.redrawSelectionFixture = (add = false) => {
       if (add) state.generations.unshift({ ...state.generations[0], id: "new-card", accepted_at: "2026-09-11T13:00:00Z" });
-      hover.preserveDuring(() => { root.querySelector("#gallery").innerHTML = galleryMarkup(state.generations, { collections: state.collections, galleryLayout: state.galleryLayout }); });
+      // Two published sources, two generations each: by source splits the same seven cards into
+      // two sections, which is the point of checking all three layouts against one selection core.
+      const sourceGroups = state.galleryLayout === "sources"
+        ? { counts: new Map([["a".repeat(64), 3], ["b".repeat(64), 3]]), collapsed: new Set() }
+        : null;
+      hover.preserveDuring(() => { root.querySelector("#gallery").innerHTML = galleryMarkup(state.generations, { collections: state.collections, galleryLayout: state.galleryLayout, sourceGroups }); });
     };
     window.redrawSelectionFixture();
     window.selectionNotices = [];
@@ -47,7 +52,7 @@ async function mountSelection(page, { layout = "grouped", rerun = false } = {}) 
   if (layout === "classic") await expect(page.locator(".classic-gallery-count")).toHaveText("4 generations · 2 folders");
 }
 
-for (const layout of ["grouped", "classic"]) test(`rerun clicks survive refreshes for single, multiple and folder selections in ${layout} layout`, async ({ page }) => {
+for (const layout of ["grouped", "classic", "sources"]) test(`rerun clicks survive refreshes for single, multiple and folder selections in ${layout} layout`, async ({ page }) => {
   await mountSelection(page, { layout, rerun: true });
   const toolbar = page.locator("#gallery-selection-toolbar");
   const rerun = toolbar.locator('[data-bulk-action="rerun"]');

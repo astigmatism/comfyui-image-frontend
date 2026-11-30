@@ -23,6 +23,7 @@ from ..schemas import (
     GalleryFilters,
     GallerySelection,
     GallerySelectionScope,
+    GallerySourceCount,
     GalleryTransfer,
     GalleryTransferResult,
     GalleryViewItems,
@@ -55,6 +56,28 @@ def view_items(
 ) -> GalleryViewItems:
     container = get_container(request)
     return GalleryService(container.generations, container.collections).view_items(
+        session,
+        context.user.id,
+        GallerySelectionScope(
+            collection_id=collection_id or None,
+            **filters.model_dump(),
+        ),
+    )
+
+
+@router.get("/sources", response_model=list[GallerySourceCount])
+@database_handler
+def view_sources(
+    request: Request,
+    session: Annotated[Session, Depends(get_db, scope="function")],
+    context: Annotated[AuthContext, Depends(require_ready_user)],
+    filters: Annotated[GalleryFilters, Depends(gallery_filters)],
+    collection_id: str | None = None,
+) -> list[GallerySourceCount]:
+    """How many generations each generation source has in one gallery view, newest first."""
+
+    container = get_container(request)
+    return GalleryService(container.generations, container.collections).source_counts(
         session,
         context.user.id,
         GallerySelectionScope(

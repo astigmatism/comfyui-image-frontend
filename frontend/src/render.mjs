@@ -1,6 +1,7 @@
 import { promptRuntimeError } from "./prompt-routing.mjs";
 import { icon } from "./icons.mjs";
 import { promptGroupsMarkup } from "./gallery-groups.mjs";
+import { sourceGroupsMarkup } from "./gallery-sources.mjs";
 import { checkpointRankFilterMarkup, classicGalleryHeaderMarkup, favoritesFilterPresentation, favoritesMode, galleryLayoutMarkup, RANK_FILTER_CONTROLS_VISIBLE } from "./gallery-view.mjs";
 import { loraStackMarkup } from "./lora-stack.mjs";
 import { checkIsActive, expectationCheckBusy, expectationPanelPresentation, expectationPipeline, expectationStatusMarkup, expectationsMarkup } from "./expectation-check.mjs";
@@ -1633,6 +1634,7 @@ export function galleryMarkup(
     favoritesMode: mode = "all",
     excludedCheckpointRanks = [],
     promptGroups = null,
+    sourceGroups = null,
     galleryLayout = "grouped",
     hideThumbnails = false,
     checkpointTiers = {},
@@ -1646,7 +1648,10 @@ export function galleryMarkup(
   const classic = galleryLayout === "classic";
   const tileGrid = `${classic ? classicGalleryHeaderMarkup() : ""}${tiles ? `<div class="collection-grid">${tiles}</div>` : ""}`;
   const flatCards = () => sortGenerationsNewestFirst(generations).map(cardMarkup).join("");
+  // Three layouts of one card set: prompt sections, one plain grid, and sections by the generation
+  // source that produced each card. All three keep the same newest-first card order inside them.
   const cards = classic ? `<div class="classic-gallery-grid">${flatCards()}</div>`
+    : sourceGroups ? sourceGroupsMarkup(generations, cardMarkup, sourceGroups)
     : promptGroups ? promptGroupsMarkup(generations, cardMarkup, promptGroups) : flatCards();
   if (status === "loading") {
     return `${tileGrid}<section class="gallery-status" role="status"><h2>Loading gallery…</h2><p>Retained history will appear here.</p></section>${cards}`;

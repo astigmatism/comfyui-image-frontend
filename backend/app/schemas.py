@@ -107,7 +107,10 @@ class ExpectationSettings(APIModel):
 
 
 class SharedSettings(APIModel):
-    gallery_layout: Literal["grouped", "classic"] = "grouped"
+    # `grouped` sections the view by prompt, `classic` lists every generation in one grid, and
+    # `sources` sections it by generation source. A browser keeps its own choice and the account
+    # value only seeds a browser that has never chosen, so one browser never restyles another.
+    gallery_layout: Literal["grouped", "classic", "sources"] = "grouped"
     prompt_generation: PromptGenerationSettings = Field(default_factory=PromptGenerationSettings)
     active_source: str | None = None
     sources: dict[str, SourceSettings] = Field(default_factory=dict)
@@ -668,10 +671,20 @@ class GenerationPage(APIModel):
 CheckpointRank = Literal["A", "B", "C", "D", "F"]
 
 
+# One generation source of the By-source gallery layout: the published source's stable key, or the
+# retained workflow name of a generation accepted before publication integration recorded one.
+# Both spellings are opaque on the wire, and `gallery_filters.source_group_expression()` produces
+# exactly these values, so every group a browser renders can be named back to the server.
+SOURCE_GROUP_KEY_PATTERN = r"^(?:[a-f0-9]{64}|name:[^\x00-\x1f]{1,255})$"
+
+
 class GalleryFilters(APIModel):
     favorites_only: bool = False
     unfavorited_only: bool = False
     excluded_checkpoint_ranks: list[CheckpointRank] = Field(default_factory=list)
+    # Restricts a view to one generation source, which is how a By-source section resolves its
+    # complete membership and its whole-source selection.
+    source_key: str | None = Field(default=None, pattern=SOURCE_GROUP_KEY_PATTERN)
 
     @model_validator(mode="after")
     def validate_filters(self) -> GalleryFilters:
@@ -682,7 +695,19 @@ class GalleryFilters(APIModel):
 
     @property
     def filtered(self) -> bool:
-        return bool(self.favorites_only or self.unfavorited_only or self.excluded_checkpoint_ranks)
+        return bool(
+            self.favorites_only
+            or self.unfavorited_only
+            or self.excluded_checkpoint_ranks
+            or self.source_key
+        )
+
+
+class GallerySourceCount(APIModel):
+    """One generation source present in a gallery view, newest activity first."""
+
+    source_key: str = Field(pattern=SOURCE_GROUP_KEY_PATTERN)
+    generation_count: int
 
 
 class PromptGroupLookup(GalleryFilters):

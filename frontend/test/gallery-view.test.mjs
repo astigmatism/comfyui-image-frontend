@@ -46,10 +46,20 @@ test("whole-view checked state includes unloaded items and never selects a new a
 test("layout defaults to grouped; scope restricts Home and Favorites explicitly", () => {
   assert.match(galleryLayoutMarkup(), /data-gallery-layout="grouped" aria-pressed="true"/);
   assert.match(galleryLayoutMarkup("classic"), /data-gallery-layout="classic" aria-pressed="true"/);
+  // Three layouts, exactly one ever pressed: by-source is another answer about the same cards,
+  // not a filter that hides them, so it sits here rather than beside Favorites.
+  for (const layout of ["grouped", "classic", "sources"]) {
+    const markup = galleryLayoutMarkup(layout);
+    assert.equal((markup.match(/aria-pressed="true"/g) || []).length, 1);
+    assert.match(markup, new RegExp(`data-gallery-layout="${layout}" aria-pressed="true"`));
+  }
+  assert.equal((galleryLayoutMarkup("sources").match(/aria-pressed="true"/g) || []).length, 1);
   assert.deepEqual(galleryViewScope({}), { collection_id: null, favorites_only: false, unfavorited_only: false });
   assert.deepEqual(galleryViewScope({ currentCollectionId: "studies", favoritesMode: "favorites" }), { collection_id: "studies", favorites_only: true, unfavorited_only: false });
   assert.deepEqual(galleryViewScope({ currentCollectionId: "studies", favoritesMode: "unfavorited" }), { collection_id: "studies", favorites_only: false, unfavorited_only: true });
   assert.match(galleryMarkup([], { galleryLayout: "classic" }), /data-select-view/);
+  // The whole-view header belongs to classic alone; by-source selects one section at a time.
+  assert.doesNotMatch(galleryMarkup([], { galleryLayout: "sources", sourceGroups: {} }), /data-select-view|classic-gallery-header/);
 });
 
 test("the favorites control cycles all, favorites, unfavorited and filters each way", () => {

@@ -257,8 +257,8 @@ Active progress, errors, and cancel
 remain visible, and an Info button opens details containing generation duration. Gallery redraws
 preserve hover intent and keyboard focus for the same card.
 
-The gallery's view controls — **Gallery scale** and the **Grouped / Classic** choice — belong to the
-browser rather than the account. Both live under `cif.gallery-view.v1` in local storage, so the chosen
+The gallery's view controls — **Gallery scale** and the **Grouped / Classic / By source** choice —
+belong to the browser rather than the account. Both live under `cif.gallery-view.v1` in local storage, so the chosen
 size and layout return after a reload or a walk into a collection and back, and a second browser keeps
 its own. The account's `gallery_scale` and `settings.gallery_layout` seed a browser that has never
 chosen and are echoed back unchanged afterwards, which keeps one browser's thumbnails from opening a
@@ -269,6 +269,17 @@ as a width, so sizing a reel never overwrites the size chosen for the gallery. T
 filter's five toggles are withdrawn from the header in this release —
 `RANK_FILTER_CONTROLS_VISIBLE` in `gallery-view.mjs` puts them back beside Favorites — while rank
 filtering keeps applying to reads, counts, group membership, and scoped bulk operations.
+
+Grouping is a browser's view, so which published workflow made a generation — its `source_key` —
+filters on the server and groups on the client. `gallery-sources.mjs` draws the sections from the
+cards already loaded and asks `GET /api/gallery/sources` how much of each source the open view
+holds, on the same triggers and with the same courtesy `gallery-groups.mjs` keeps for prompt
+groups: an unanswered count never hides a section, it just states less. The grouping expression
+lives twice and has to agree — SQLite's `json_extract` over `generation_source_json` server-side,
+`sourceGroupKey()` over the card's own fields client-side — because a section drawn from loaded
+cards and a section the server would have drawn must be the same section. A card keeps its identity
+across the switch: `gallery-dom.mjs` keys a by-source section by the same rule it keys a prompt
+group, so changing layout repaints the arrangement and never reloads a thumbnail.
 
 The toolbar's generation activity indicator sits between Gallery scale and the account menu.
 It displays Current and All remaining times, mirrored in the photo viewer and browser title.

@@ -2,12 +2,29 @@
 
 import json
 
-from sqlalchemy import and_, func, or_, select, true
+from sqlalchemy import and_, func, literal, or_, select, true
 from sqlalchemy.orm import Session
 from sqlalchemy.sql.elements import ColumnElement
 
 from ..models import Favorite, Generation, UserPreference
 from ..schemas import GalleryFilters
+
+
+def source_group_expression() -> ColumnElement[str]:
+    """The gallery source group one generation belongs to.
+
+    A generation records the stable key of the published source that produced it, which survives
+    republishing, so one workflow keeps one group. Generations accepted before publication
+    integration recorded a key fall back to the workflow name they retained, keyed apart so two
+    legacy workflows never merge into one another. The By-source layout's membership filter and its
+    per-source count aggregate both read this one expression, so a section a browser renders is
+    always a section it can name back to the server.
+    """
+
+    recorded = func.nullif(
+        func.json_extract(Generation.generation_source_json, "$.source_key"), literal("")
+    )
+    return func.coalesce(recorded, literal("name:") + Generation.workflow_display_name)
 
 
 def gallery_filter_predicate(
@@ -40,6 +57,10 @@ def gallery_filter_predicate(
         predicates.append(
             matches if "C" in excluded else or_(Generation.checkpoint_id.is_(None), ~matches)
         )
+    if filters.source_key:
+        # One source of the By-source layout. A view narrowed this way lists generation cards only,
+        # because a folder tile would offer a subtree whose contents ignore that source.
+        predicates.append(source_group_expression() == filters.source_key)
     return and_(*predicates) if predicates else true()
 
 
