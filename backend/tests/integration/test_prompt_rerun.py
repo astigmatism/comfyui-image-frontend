@@ -166,6 +166,7 @@ def test_rerun_keeps_original_resolution_and_seed(app_client):
 def test_rerun_rejections_create_nothing(app_client):
     user, cookie = provision_user(app_client)
     source = create_generation(app_client, "kept")
+    other = create_generation(app_client, "also kept")
     before = rows(app_client, Generation)
 
     stale = body(app_client, [source["id"]])
@@ -191,10 +192,15 @@ def test_rerun_rejections_create_nothing(app_client):
     )
     assert no_csrf.status_code in {401, 403}
 
+    # The plan is prompts x checkpoints x quantity, and checkpoints are capped at 64, so
+    # one prompt at the maximum sits exactly on the ceiling and two prompts pass it.
     oversized = body(
-        app_client, [source["id"]], quantity=16, model_variants=[{}], parameters={"steps": 1}
+        app_client,
+        [source["id"], other["id"]],
+        quantity=16,
+        model_variants=[{"enable_seedvr2_upscale": str(index)} for index in range(64)],
+        parameters={"steps": 1},
     )
-    oversized["model_variants"] = [{"enable_seedvr2_upscale": str(i)} for i in range(17)]
     response = rerun(app_client, oversized)
     assert response.status_code == 422
     assert response.json()["error"]["code"] == "prompt_rerun_too_large"

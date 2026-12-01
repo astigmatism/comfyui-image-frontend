@@ -880,8 +880,10 @@ export function directionSignalNextStatus({ status, appliedValue, currentValue }
 
 export const MIN_GENERATION_QUANTITY = 1;
 export const MAX_GENERATION_QUANTITY = 16;
-// The batch endpoint's per-request item cap (backend GenerationBatchCreate).
-export const MAX_BATCH_GENERATION_ITEMS = 256;
+// The per-request item cap for one submission (backend MAX_BATCH_GENERATION_ITEMS in
+// app/schemas.py): the batch endpoint, a prepared batch, an automatic cycle, and the
+// Prompt Re-run plan of prompts × checkpoints × quantity.
+export const MAX_BATCH_GENERATION_ITEMS = 1024;
 
 export function clampGenerationQuantity(value) {
   const parsed = Number.parseInt(value, 10);

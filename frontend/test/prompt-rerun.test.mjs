@@ -147,7 +147,7 @@ test("validation explains every reason submit is blocked", () => {
   keep.values.width = 1001;
   assert.equal(validatePromptRerunDraft(updateRerunDraft(keep, "rerun_keep_resolution", true), preview).width, undefined);
   const large = updateRerunDraft(promptRerunDraft(panel), "rerun_quantity", "16");
-  assert.match(validatePromptRerunDraft(large, { ...preview, unique_prompt_count: 9 }).total, /288 planned generations exceeds the 256-item limit/);
+  assert.match(validatePromptRerunDraft(large, { ...preview, unique_prompt_count: 33 }).total, /1056 planned generations exceeds the 1024-item limit/);
 });
 
 test("switching source reconciles saved values and drops unsupported seed reuse", () => {
@@ -180,9 +180,9 @@ test("markup escapes text, reflects state and disables submit until valid", () =
   assert.match(html, /Queue 12 generations/);
   assert.doesNotMatch(html, /value="text"/, "text sources are not offered");
   assert.doesNotMatch(html, /data-rerun-action="submit" disabled/);
-  const blocked = promptRerunMarkup(updateRerunDraft(draft, "rerun_quantity", "16"), { ...preview, unique_prompt_count: 20 }, { sources: [source] });
+  const blocked = promptRerunMarkup(updateRerunDraft(draft, "rerun_quantity", "16"), { ...preview, unique_prompt_count: 33 }, { sources: [source] });
   assert.match(blocked, /data-rerun-action="submit" disabled/);
-  assert.match(blocked, /exceeds the 256-item limit/);
+  assert.match(blocked, /exceeds the 1024-item limit/);
 });
 
 test("the toolbar tool explains when Prompt Re-run is unavailable", () => {

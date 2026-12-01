@@ -137,7 +137,7 @@ overlapping subtrees, independent artifacts and recall, copy rollback, and folde
 
 Prompt Re-run is covered at every layer. `backend/tests/unit/test_prompt_rerun.py` covers prompt
 planning (oldest first, blank prompts skipped, exact-text deduplication), original resolution and
-seed extraction, step/range fallback, prompt-then-variant-then-repeat expansion, and the 256-item
+seed extraction, step/range fallback, prompt-then-variant-then-repeat expansion, and the 1024-item
 cap. `backend/tests/integration/test_prompt_rerun.py` covers the preview counts, folder creation
 with the exact prompts, idempotent replay, receipt lookup and key conflict, kept resolution and
 original seeds, rejections that create nothing (empty selection, cap, stale revision, auto

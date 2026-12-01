@@ -21,6 +21,13 @@ from .domain.model_choice import normalize_assistant_model
 from .domain.prompt_instructions import DEFAULT_PROMPT_INSTRUCTIONS
 from .domain.source_metadata import GenerationSourceMetadata, TechnicalInventoryMetadata
 
+# The ceiling on one submission. Batch items, prepared items, an automatic cycle, and a
+# Prompt Re-run plan (prompts x checkpoints x quantity) all expand through the same
+# acceptance path and commit in one transaction, so they share one bound. ComfyUI itself
+# is not the constraint: every accepted generation is submitted on its own POST /prompt.
+# The browser mirrors this value as MAX_BATCH_GENERATION_ITEMS in frontend/src/lib.mjs.
+MAX_BATCH_GENERATION_ITEMS = 1024
+
 
 class APIModel(BaseModel):
     model_config = ConfigDict(from_attributes=True, extra="forbid")
@@ -750,7 +757,7 @@ class PromptChanges(APIModel):
 
 
 class GenerationBatchCreate(APIModel):
-    items: list[GenerationCreate] = Field(min_length=1, max_length=256)
+    items: list[GenerationCreate] = Field(min_length=1, max_length=MAX_BATCH_GENERATION_ITEMS)
 
 
 class GenerationBatchItem(APIModel):
@@ -926,7 +933,6 @@ class GalleryDeleteResult(APIModel):
     items: list[GalleryDeleteItem]
 
 
-PROMPT_RERUN_MAX_ITEMS = 256
 PROMPT_RERUN_MAX_QUANTITY = 16
 
 
@@ -1407,7 +1413,9 @@ class GenerationPreparationItem(APIModel):
 
 
 class GenerationPreparationCreate(APIModel):
-    items: list[GenerationPreparationItem] = Field(min_length=1, max_length=256)
+    items: list[GenerationPreparationItem] = Field(
+        min_length=1, max_length=MAX_BATCH_GENERATION_ITEMS
+    )
 
 
 class RetainedPromptPreparationItem(APIModel):
@@ -1423,7 +1431,9 @@ class AutoGenerationSnapshot(APIModel):
     prompt_generation: PromptGenerationCreate | None = None
     generation: GenerationCreate
     variants: list[dict[str, str]] = Field(
-        default_factory=lambda: [dict[str, str]()], min_length=1, max_length=256
+        default_factory=lambda: [dict[str, str]()],
+        min_length=1,
+        max_length=MAX_BATCH_GENERATION_ITEMS,
     )
     quantity: int = Field(default=1, ge=1, le=16)
     assistant: PromptComposeRequest | None = None
@@ -1433,8 +1443,10 @@ class AutoGenerationSnapshot(APIModel):
     def validate_size(self) -> AutoGenerationSnapshot:
         if self.prompt_generation and self.assistant and self.assistant.mode != "refine":
             raise ValueError("Prompt generation supports Refine mode only")
-        if len(self.variants) * self.quantity > 256:
-            raise ValueError("An automatic batch cannot exceed 256 generations")
+        if len(self.variants) * self.quantity > MAX_BATCH_GENERATION_ITEMS:
+            raise ValueError(
+                f"An automatic batch cannot exceed {MAX_BATCH_GENERATION_ITEMS} generations"
+            )
         if self.generation.prompt_assistant_run_id:
             raise ValueError("Automation composes its own prompts")
         return self

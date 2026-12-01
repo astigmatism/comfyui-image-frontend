@@ -27,7 +27,7 @@ from ..models import (
     utcnow,
 )
 from ..schemas import (
-    PROMPT_RERUN_MAX_ITEMS,
+    MAX_BATCH_GENERATION_ITEMS,
     CollectionCreate,
     GallerySelection,
     GenerationCreate,
@@ -206,16 +206,16 @@ def build_requests(
     """Expand prompts by checkpoint variants by quantity into generation requests."""
 
     total = planned_count(payload, len(plan.prompts))
-    if total > PROMPT_RERUN_MAX_ITEMS:
+    if total > MAX_BATCH_GENERATION_ITEMS:
         raise AppError(
             "prompt_rerun_too_large",
             (
                 f"Too many planned generations: {total} exceeds the "
-                f"{PROMPT_RERUN_MAX_ITEMS}-item limit. Lower the count per prompt, "
+                f"{MAX_BATCH_GENERATION_ITEMS}-item limit. Lower the count per prompt, "
                 "choose fewer checkpoints, or select fewer images."
             ),
             status_code=422,
-            details={"planned": total, "limit": PROMPT_RERUN_MAX_ITEMS},
+            details={"planned": total, "limit": MAX_BATCH_GENERATION_ITEMS},
         )
     target = target_inputs(contract)
     shared = {

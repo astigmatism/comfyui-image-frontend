@@ -159,14 +159,14 @@ def test_original_seed_requires_single_quantity_and_folder_name_is_normalized():
 
 
 def test_limit_is_enforced_before_building():
-    many = plan(*[prompt(index, f"p{index}") for index in range(17)])
+    many = plan(*[prompt(index, f"p{index}") for index in range(65)])
     with pytest.raises(AppError) as error:
         build_requests(CONTRACT, payload(quantity=16), many, None)
     assert error.value.code == "prompt_rerun_too_large"
-    assert error.value.details == {"planned": 272, "limit": 256}
+    assert error.value.details == {"planned": 1040, "limit": 1024}
     assert (
-        len(build_requests(CONTRACT, payload(quantity=16), plan(*many.prompts[:16]), None).requests)
-        == 256
+        len(build_requests(CONTRACT, payload(quantity=16), plan(*many.prompts[:64]), None).requests)
+        == 1024
     )
 
 

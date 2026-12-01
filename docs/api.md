@@ -613,7 +613,7 @@ with 409 while server auto generation is enabled. The body extends the selection
 | `skip_duplicates` | Queue each distinct prompt once (default true) |
 
 The plan is prompts × variants × quantity, ordered prompt, then variant, then repeat, and may not
-exceed 256 items (422 `prompt_rerun_too_large` with `details.planned` and `details.limit`). A
+exceed 1024 items (422 `prompt_rerun_too_large` with `details.planned` and `details.limit`). A
 selection without prompts returns 422 `prompt_rerun_empty`. A kept resolution that is missing or
 outside the target's minimum, maximum, or step falls back to the shared value and is counted in
 `resolution_fallback_count`.
@@ -1036,8 +1036,12 @@ contains direct non-pending-delete item counts; absent entries mean zero. Stoppi
 jobs continue to count as remaining until cancellation reconciles.
 
 `POST /api/generations/batch` accepts `{ "items": [GenerationCreate, ...] }` with
-1–256 items and requires the same authentication and CSRF protection as individual
-submission. It returns `201` with ordered `items`, each containing either a
+1–1024 items and requires the same authentication and CSRF protection as individual
+submission. That ceiling — `MAX_BATCH_GENERATION_ITEMS` in `backend/app/schemas.py`, mirrored in
+`frontend/src/lib.mjs` — is one shared bound per submission: the batch endpoint,
+`POST /api/generation-preparations` items, an automatic cycle's variants × quantity, and a Prompt
+Re-run plan all use it. ComfyUI imposes no such bound; each accepted generation is submitted on
+its own `POST /prompt`. It returns `201` with ordered `items`, each containing either a
 `generation` summary or an `error` (`code`, `message`, `fields`, `details`, `status`).
 Each item is validated independently. The full planned total, accepted jobs and
 submission failures commit together before queued events are published. An unexpected
