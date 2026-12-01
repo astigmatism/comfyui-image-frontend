@@ -1108,10 +1108,15 @@ with a one-second response deadline. Database or worker readiness failure return
 connection checkout pressure and duration, and event-loop lag, with no credentials,
 request bodies, or SQL parameters. The `worker` object additionally reports each
 process-lifetime monitor — `health_monitor`, the external service probes whose cached rows the
-Prompt Assistant reads, and `router_subscriber`, the LLM Router event subscription — as
+Prompt Assistant reads, `router_subscriber`, the LLM Router event subscription, and
+`orphan_reconciliation`, the sweep that settles in-flight generations no monitor owns — as
 `{started, running, last_activity_at, consecutive_failures, last_failure_at, last_exception_class, restart_count}`.
 A monitor that ended leaves those rows frozen without making anything else in this answer look
-wrong, so `running: false` or an old `last_activity_at` is the signal to look for. Browser safe reads and thumbnails make at most
+wrong, so `running: false` or an old `last_activity_at` is the signal to look for.
+`orphan_reconciliations`, `last_orphan_at` and `last_orphan_reason` count the rows this process has
+settled because it no longer owned their work, and why it noticed the last one; the count only
+ever goes up, so a value that climbs across a day says the runtime is losing work rather than
+that the appliance is broken. Browser safe reads and thumbnails make at most
 four attempts, honoring `Retry-After` and their original overall deadline.
 
 

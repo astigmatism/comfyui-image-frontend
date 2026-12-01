@@ -408,6 +408,19 @@ Auto generation is a persistent per-user controller. Enabling it captures the wo
 
 Temporary runtime outages retain prepared prompts for recovery. Invalid configurations and failed prompt/image executions stop further production in a visible blocked state with Retry after correction. Prompt Assistant failures without Prompt Generation retain the existing bounded backoff. Deleted destination folders block generation; turn automation off and enable it again in another folder. Account deletion stops its automation before cleanup.
 
+An enabled loop that is not producing is either waiting or stalled, and it now says which. While
+the loop holds the next cycle for work that is still running, `GET /api/auto-generation` reports
+`waiting_reason` (`generation_active` or `preparation_active`), `waiting_id`, and
+`waiting_age_seconds`, and the control panel reads them back as "Waiting on an image that started
+8 h ago." An active status counts as work in progress only while that row is still moving:
+`CIF_AUTO_GENERATION_STALE_ACTIVE_SECONDS` (default 900) is how long it may stay still before the
+loop treats it as finished work that nothing settled, so a row left in flight by a worker that
+died mid-render cannot hold the loop open for a day. The worker reconciles rows it no longer owns
+on its own — see the orphan sweep in `/api/health` — which is what that bound is a backstop for.
+An idle loop repeats why it is idle in the log once a minute
+(`CIF_AUTO_GENERATION_DEFERRED_LOG_SECONDS`), and switching the toggle on when it is already on
+leaves a log line rather than nothing.
+
 Generation controls and display preferences are saved per account through `/api/preferences`, with revision checks and conflict resolution across devices. Existing browser settings are imported only when shared settings have not been initialized; subsequent browsers use the saved server values. Temporary navigation, dialogs, playback, and unsaved typing remain local. The UI reports saving failures and never treats an unavailable automation status as off.
 
 The authenticated automation API is `GET/PUT /api/auto-generation`, with `POST /apply`, `/retry`, and `/limit` beneath that path. Mutations require CSRF and `expected_revision`; stale revisions return HTTP 409. Manual generation submissions to `/api/generations` and `/api/generations/batch` require `X-CIF-Generation-Protocol: 3` and an account-scoped UUID `Idempotency-Key`.

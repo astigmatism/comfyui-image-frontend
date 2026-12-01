@@ -1481,6 +1481,11 @@ class AutoGenerationResponse(APIModel):
     message: str | None = None
     next_retry_at: datetime | None = None
     updated_at: datetime | None = None
+    # Why an enabled loop is idle, for the panel to say so: "waiting" with no error looks
+    # exactly like "about to start" without it. Age is of the row being waited on.
+    waiting_reason: Literal["generation_active", "preparation_active"] | None = None
+    waiting_id: str | None = None
+    waiting_age_seconds: float | None = None
 
 
 class AutoGenerationLimit(APIModel):

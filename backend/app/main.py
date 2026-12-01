@@ -4,6 +4,7 @@ import asyncio
 import json
 import logging
 import re
+import sqlite3
 import sys
 import time
 import uuid
@@ -55,6 +56,44 @@ _SAFE_REQUEST_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,63}\Z")
 _VERSIONED_FRONTEND_ASSET = re.compile(r"/assets/[0-9a-f]{64}/[^/]+\Z")
 
 
+# The database says why a write failed inside the driver's own exception, and the class name
+# hides it: every "database is locked" this appliance has produced logged as an anonymous
+# OperationalError with a traceback but no reason, which is how a recurring lock went a full
+# incident without ever naming itself. Only the driver layer is unwrapped. An arbitrary
+# exception message can carry the account's own text, which this project keeps out of the log
+# (docs/traceability.md, SEC-007/SEC-008), and SQLAlchemy renders bound parameters into its own
+# message — for this application that includes captured workflow graphs.
+_DRIVER_MESSAGE_LIMIT = 400
+
+
+def _driver_failure(exc: BaseException | None) -> BaseException | None:
+    """The DBAPI error beneath a SQLAlchemy wrapper, or the exception itself if it is one."""
+
+    if isinstance(exc, sqlite3.Error):
+        return exc
+    original = getattr(exc, "orig", None)
+    return original if isinstance(original, sqlite3.Error) else None
+
+
+def _exception_message(exc: BaseException | None) -> str | None:
+    failure = _driver_failure(exc)
+    if failure is None:
+        return None
+    return " ".join(str(failure).split())[:_DRIVER_MESSAGE_LIMIT]
+
+
+def _exception_code(exc: BaseException | None) -> str | None:
+    failure = _driver_failure(exc)
+    if isinstance(failure, sqlite3.Error):
+        name = getattr(failure, "sqlite_errorname", None)
+        if isinstance(name, str) and name.startswith("SQLITE_"):
+            return name
+        code = getattr(failure, "sqlite_errorcode", None)
+        if isinstance(code, int):
+            return str(code)
+    return None
+
+
 class JsonFormatter(logging.Formatter):
     @staticmethod
     def converter(timestamp: float | None) -> time.struct_time:
@@ -73,6 +112,12 @@ class JsonFormatter(logging.Formatter):
             "actor_user_id",
             "target_id",
             "action",
+            # Why an enabled auto-generation loop is idle, and what it is waiting on.
+            "reason",
+            "blocking_id",
+            "blocking_status",
+            "blocking_age_seconds",
+            "monitor",
             "shutdown_duration_seconds",
             "consecutive_failures",
             "backoff_seconds",
@@ -140,6 +185,12 @@ class JsonFormatter(logging.Formatter):
             payload["exception"] = (
                 record.exc_info[0].__name__ if record.exc_info[0] else "Exception"
             )
+            message = _exception_message(record.exc_info[1])
+            if message is not None:
+                payload["exception_message"] = message
+            driver_code = _exception_code(record.exc_info[1])
+            if driver_code is not None:
+                payload["exception_code"] = driver_code
             traceback_frames: list[dict[str, Any]] = []
             traceback = record.exc_info[2]
             while traceback is not None:

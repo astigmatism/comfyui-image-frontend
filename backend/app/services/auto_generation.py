@@ -3,7 +3,9 @@ from __future__ import annotations
 import asyncio
 import copy
 import logging
+import time
 import uuid
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
@@ -11,6 +13,7 @@ from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
 from ..blocking import run_blocking as _run_blocking
+from ..config import AUTO_GENERATION_STALE_ACTIVE_SECONDS
 from ..domain.prompt_instructions import DEFAULT_PROMPT_INSTRUCTIONS
 from ..errors import AppError
 from ..models import (
@@ -66,7 +69,130 @@ def _same_text(first: str, second: str) -> bool:
     return " ".join(first.split()).casefold() == " ".join(second.split()).casefold()
 
 
-def response(row: AutoGeneration | None, session: Session | None = None) -> AutoGenerationResponse:
+def _aware(value: datetime) -> datetime:
+    """SQLite hands back naive UTC; every comparison in this service is aware."""
+
+    return value if value.tzinfo is not None else value.replace(tzinfo=UTC)
+
+
+def _last_activity(*values: datetime | None) -> datetime | None:
+    """The newest of the moments a row was seen to move, or None if it never did."""
+
+    moments = [value for value in values if value is not None]
+    return max(moments) if moments else None
+
+
+def _age_of(moment: datetime | None, now: datetime) -> float:
+    return float("inf") if moment is None else (now - _aware(moment)).total_seconds()
+
+
+@dataclass(frozen=True)
+class ActiveWork:
+    """One of the account's rows that still counts as work in progress."""
+
+    kind: str
+    id: str
+    status: str
+    age_seconds: float
+
+    @property
+    def reason(self) -> str:
+        return f"{self.kind}_active"
+
+    def log_fields(self) -> dict[str, Any]:
+        return {
+            "blocking_id": self.id,
+            "blocking_status": self.status,
+            "blocking_age_seconds": round(self.age_seconds, 3),
+        }
+
+
+def describe_active_work(
+    session: Session,
+    owner_id: str,
+    *,
+    now: datetime,
+    max_age_seconds: float,
+    kinds: tuple[str, ...] = ("generation", "preparation"),
+) -> ActiveWork | None:
+    """The account's in-flight image or prompt work that should hold the next cycle.
+
+    An active status only says a row has not been settled yet. It stays set until something
+    settles it, so it is evidence of work in progress only while the row is still moving: a
+    generation whose worker died mid-flight, or whose Cancel assumed a monitor that was already
+    gone, holds its status for as long as the process stays up. A gate that trusted the status
+    alone could report "busy" for eight hours about a row with no task, no owner and no
+    ``completed_at``, and auto generation would wait that whole time with no error, no log line
+    and nothing in the panel to explain itself.
+
+    The bound is a backstop for the worker, which reconciles rows it no longer owns on its own
+    interval and keeps a genuinely slow generation out of that sweep with its live monitor. It
+    is deliberately wider than the longest wait this service can legitimately reach here — the
+    LLM Router maintenance wait plus the retry backoff ceiling — so a cycle is never started
+    beside work that is merely patient.
+    """
+
+    from .prompt_generation import PREPARATION_ACTIVE
+
+    candidates: list[ActiveWork] = []
+    if "generation" in kinds:
+        rows = session.execute(
+            select(
+                Generation.id,
+                Generation.status,
+                Generation.accepted_at,
+                Generation.started_at,
+                Generation.cancel_requested_at,
+            ).where(Generation.owner_id == owner_id, Generation.status.in_(ACTIVE_STATUSES))
+        )
+        for generation_id, status, accepted_at, started_at, cancel_requested_at in rows:
+            # The last moment this row proved it was alive: queued when it was accepted,
+            # running once ComfyUI took it, and again when a Cancel arrived. Nothing else in
+            # an active row moves, which is exactly why trusting the status alone was wrong.
+            moment = _last_activity(accepted_at, started_at, cancel_requested_at)
+            if moment is None:
+                continue
+            candidates.append(
+                ActiveWork(
+                    kind="generation",
+                    id=str(generation_id),
+                    status=str(status),
+                    age_seconds=_age_of(moment, now),
+                )
+            )
+    if "preparation" in kinds:
+        preparations = session.execute(
+            select(
+                GenerationPreparation.id,
+                GenerationPreparation.status,
+                GenerationPreparation.created_at,
+            ).where(
+                GenerationPreparation.owner_id == owner_id,
+                GenerationPreparation.status.in_(PREPARATION_ACTIVE),
+            )
+        )
+        for preparation_id, status, created_at in preparations:
+            candidates.append(
+                ActiveWork(
+                    kind="preparation",
+                    id=str(preparation_id),
+                    status=str(status),
+                    age_seconds=(now - _aware(created_at)).total_seconds(),
+                )
+            )
+    # The most recently active row is the best explanation of why the loop is waiting, and the
+    # one most likely to be live work rather than a leftover.
+    current = [work for work in candidates if work.age_seconds <= max_age_seconds]
+    if not current:
+        return None
+    return min(current, key=lambda work: (work.age_seconds, work.id))
+
+
+def response(
+    row: AutoGeneration | None,
+    session: Session | None = None,
+    stale_after_seconds: float = AUTO_GENERATION_STALE_ACTIVE_SECONDS,
+) -> AutoGenerationResponse:
     if row is None:
         return AutoGenerationResponse()
     snapshot = (
@@ -123,6 +249,16 @@ def response(row: AutoGeneration | None, session: Session | None = None) -> Auto
         progress = project_progress(
             row, cycle, preparation, text, images_active=images_active is not None
         )
+    waiting: ActiveWork | None = None
+    if session and row.enabled and row.status in {"waiting", "preparing", "generating"}:
+        # These states read as "about to start" from the outside, and any of them can instead be
+        # "waiting on something, indefinitely". Say which, and how old that something is.
+        waiting = describe_active_work(
+            session,
+            row.user_id,
+            now=datetime.now(UTC),
+            max_age_seconds=stale_after_seconds,
+        )
     return AutoGenerationResponse(
         progress=progress,
         prompt_ready=bool(ready),
@@ -138,6 +274,9 @@ def response(row: AutoGeneration | None, session: Session | None = None) -> Auto
         message=row.message,
         next_retry_at=row.next_retry_at,
         updated_at=row.updated_at,
+        waiting_reason=waiting.reason if waiting else None,
+        waiting_id=waiting.id if waiting else None,
+        waiting_age_seconds=round(waiting.age_seconds, 3) if waiting else None,
     )
 
 
@@ -146,6 +285,7 @@ class AutoGenerationService:
         self.container = container
         self._task: asyncio.Task[None] | None = None
         self._users: dict[str, asyncio.Task[None]] = {}
+        self._deferred: dict[tuple[str, str], float] = {}
         self._ready = False
 
     def health_snapshot(self) -> dict[str, Any]:
@@ -303,7 +443,7 @@ class AutoGenerationService:
                         status_code=409,
                     )
                 if enabled is not None and row.enabled == enabled:
-                    return False, response(row, session)
+                    return self._unchanged(session, row, "already_on")
                 if enabled is True and active_check_exists(session, user_id):
                     raise AppError(
                         "expectation_check_active",
@@ -330,7 +470,7 @@ class AutoGenerationService:
                         )
                     captured, profile_id = self._capture(session, user_id, snapshot)
                     if row.enabled and captured == row.snapshot_json:
-                        return False, response(row, session)
+                        return self._unchanged(session, row, "settings_unchanged")
                     row.snapshot_json, row.profile_id = captured, profile_id
                     row.latest_prompt = snapshot.assistant.prompt if snapshot.assistant else None
                 if (retry or reset_limit) and not row.snapshot_json:
@@ -348,7 +488,7 @@ class AutoGenerationService:
                     row.enabled, row.status = False, "completed"
                     row.message = "Image queue limit reached. Accepted images will finish."
                 session.commit()
-                result = response(row, session)
+                result = self._response(row, session)
             return True, result
 
         changed, result = await _run_blocking(change_transaction)
@@ -490,6 +630,65 @@ class AutoGenerationService:
         row.snapshot_json, row.profile_id = captured, profile_id
         return AutoGenerationSnapshot.model_validate(captured)
 
+    @property
+    def _stale_after(self) -> float:
+        return self.container.settings.auto_generation_stale_active_seconds
+
+    def _response(self, row: AutoGeneration, session: Session) -> AutoGenerationResponse:
+        return response(row, session, stale_after_seconds=self._stale_after)
+
+    def _waiting_on(
+        self,
+        session: Session,
+        user_id: str,
+        *,
+        kinds: tuple[str, ...] = ("generation", "preparation"),
+    ) -> ActiveWork | None:
+        return describe_active_work(
+            session,
+            user_id,
+            now=datetime.now(UTC),
+            max_age_seconds=self._stale_after,
+            kinds=kinds,
+        )
+
+    def _unchanged(
+        self, session: Session, row: AutoGeneration, action: str
+    ) -> tuple[bool, AutoGenerationResponse]:
+        """Record a settings submission that changed nothing.
+
+        A user who toggles the switch again because the panel looks idle expects something to
+        happen; returning the same state with no log line at all left no trace of the click for
+        whoever had to explain why nothing was generated.
+        """
+
+        logger.info(
+            "auto_generation_change_unchanged",
+            extra={"actor_user_id": row.user_id, "action": action},
+        )
+        return False, self._response(row, session)
+
+    def _defer(self, user_id: str, reason: str, **fields: Any) -> None:
+        """Say, once per interval and reason, what the loop is waiting for.
+
+        Enabled with ``status=waiting`` and no error code is indistinguishable from "about to
+        start" — in the API, in the panel and in the log — so a loop that waits for hours leaves
+        the operator with a support event and nothing to read. The coordinator polls several
+        times a second, hence the interval rather than a line per poll.
+        """
+
+        interval = self.container.settings.auto_generation_deferred_log_seconds
+        key = (user_id, reason)
+        now = time.monotonic()
+        last = self._deferred.get(key)
+        if last is not None and now - last < interval:
+            return
+        self._deferred[key] = now
+        logger.info(
+            "auto_generation_cycle_deferred",
+            extra={"actor_user_id": user_id, "reason": reason, **fields},
+        )
+
     def _prepare_cycle(self, user_id: str) -> dict[str, Any] | None:
         with self.container.db.session_factory() as session:
             lock_user_state(session)
@@ -508,6 +707,8 @@ class AutoGenerationService:
                 if row.next_retry_at and row.next_retry_at.replace(tzinfo=UTC) > datetime.now(UTC):
                     return None
                 snapshot = AutoGenerationSnapshot.model_validate(row.snapshot_json)
+                now = datetime.now(UTC)
+                stale_after = self._stale_after
                 # A failed accepted cycle is observed once; never flood the gallery with failures.
                 accepted = session.scalars(
                     select(AutoGenerationCycle).where(
@@ -528,7 +729,17 @@ class AutoGenerationService:
                     jobs = session.scalars(
                         select(Generation).where(Generation.auto_cycle_id == previous.id)
                     ).all()
-                    if any(job.status in ACTIVE_STATUSES for job in jobs):
+                    if any(
+                        job.status in ACTIVE_STATUSES
+                        and _age_of(
+                            _last_activity(
+                                job.accepted_at, job.started_at, job.cancel_requested_at
+                            ),
+                            now,
+                        )
+                        <= stale_after
+                        for job in jobs
+                    ):
                         continue
                     previous.state = "completed"
                     failed = next(
@@ -569,6 +780,7 @@ class AutoGenerationService:
                     session.flush()
                 if cycle.state == "preparing":
                     if cycle.claim:
+                        self._defer(user_id, "cycle_claimed", blocking_id=cycle.id)
                         return None
                     claim = str(uuid.uuid4())
                     cycle.claim = claim
@@ -618,22 +830,9 @@ class AutoGenerationService:
     def _prepare_prompt_cycle(
         self, session: Session, row: AutoGeneration, snapshot: AutoGenerationSnapshot
     ) -> dict[str, Any] | None:
-        from .prompt_generation import PREPARATION_ACTIVE
-
-        pending = session.scalar(
-            select(GenerationPreparation.id)
-            .where(
-                GenerationPreparation.owner_id == row.user_id,
-                GenerationPreparation.status.in_(PREPARATION_ACTIVE),
-            )
-            .limit(1)
-        )
-        images = session.scalar(
-            select(Generation.id)
-            .where(Generation.owner_id == row.user_id, Generation.status.in_(ACTIVE_STATUSES))
-            .limit(1)
-        )
-        if pending or images:
+        work = self._waiting_on(session, row.user_id)
+        if work is not None:
+            self._defer(row.user_id, work.reason, **work.log_fields())
             return None
         limit = snapshot.max_generations
         budget = (
@@ -723,16 +922,10 @@ class AutoGenerationService:
             ):
                 return None
             snapshot = AutoGenerationSnapshot.model_validate(row.snapshot_json)
-            pending = session.scalar(
-                select(Generation.id)
-                .where(
-                    Generation.owner_id == user_id,
-                    Generation.status.in_(ACTIVE_STATUSES),
-                )
-                .limit(1)
-            )
-            if pending:
+            work = self._waiting_on(session, user_id, kinds=("generation",))
+            if work is not None:
                 row.status = "generating"
+                self._defer(user_id, work.reason, **work.log_fields())
                 session.commit()
                 return None
             limit = snapshot.max_generations

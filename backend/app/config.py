@@ -170,6 +170,12 @@ def _image_pool_membership(
     return tuple(pool)
 
 
+# How long an image or prompt request of an account still counts as work in progress for the
+# auto-generation idle gate. Shared by the gate and by the panel's "waiting, and why" so the two
+# can never disagree about when a row stopped proving it was alive.
+AUTO_GENERATION_STALE_ACTIVE_SECONDS = 900.0
+
+
 class Settings(BaseSettings):
     """Server-only configuration. No value in this object is serialized to the browser."""
 
@@ -243,6 +249,23 @@ class Settings(BaseSettings):
     dispatch_poll_seconds: float = 0.4
     dispatcher_heartbeat_stale_seconds: float = 30.0
     reconciliation_grace_seconds: float = 5.0
+    # How often the worker looks for durable in-flight rows that no coroutine of this process
+    # owns. Startup reconciliation already knows how to settle them, but it only ran at process
+    # start, so a row orphaned by a crashed task held a queue slot and an auto-generation cycle
+    # open until the next restart.
+    orphan_reconciliation_interval_seconds: float = Field(default=15.0, gt=0)
+    # An image still counts as automatic work in progress for this long after its last recorded
+    # progress. It is a backstop, not the mechanism: a live monitor keeps a slow generation out
+    # of the orphan sweep regardless. It exists because the coordinator's idle gate is a database
+    # query and cannot see whether a row has a monitor, and a row stranded by a dead task would
+    # otherwise hold the next cycle forever.
+    auto_generation_stale_active_seconds: float = Field(
+        default=AUTO_GENERATION_STALE_ACTIVE_SECONDS, gt=0
+    )
+    # Minimum gap between repeated "waiting, and why" log lines for the same account and reason.
+    # The coordinator polls several times a second, so an unthrottled line would bury everything
+    # else the worker logs.
+    auto_generation_deferred_log_seconds: float = Field(default=60.0, ge=0)
 
     ollama_base_url: str | None = None
     # LLM Router model selection (docs/llm-router-contract.md section 5). "capability" chooses,

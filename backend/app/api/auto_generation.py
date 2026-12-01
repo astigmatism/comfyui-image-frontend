@@ -29,10 +29,15 @@ router = APIRouter(prefix="/api/auto-generation", tags=["auto generation"])
 @router.get("", response_model=AutoGenerationResponse)
 @database_handler
 def get_state(
+    request: Request,
     session: Annotated[Session, Depends(get_db, scope="function")],
     context: Annotated[AuthContext, Depends(require_ready_user)],
 ) -> AutoGenerationResponse:
-    return response(session.get(AutoGeneration, context.user.id), session)
+    return response(
+        session.get(AutoGeneration, context.user.id),
+        session,
+        stale_after_seconds=get_container(request).settings.auto_generation_stale_active_seconds,
+    )
 
 
 @router.put("", response_model=AutoGenerationResponse)

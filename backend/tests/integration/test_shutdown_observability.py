@@ -127,6 +127,12 @@ def test_health_and_structured_shutdown_logs_survive_migration_logging(
             # about the two monitors nothing waits on, not just about the dispatcher.
             "health_monitor": monitor_idle,
             "router_subscriber": monitor_idle,
+            # The orphan sweep is reported the same way, with its counter at zero: a number that
+            # only ever goes up is only worth reading if zero is a thing it can say.
+            "orphan_reconciliation": monitor_idle,
+            "orphan_reconciliations": 0,
+            "last_orphan_at": None,
+            "last_orphan_reason": None,
         }
 
     records: list[dict[str, Any]] = []

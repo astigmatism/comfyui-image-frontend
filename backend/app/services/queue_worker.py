@@ -131,6 +131,16 @@ class QueueWorker:
         self._maintenance_task: asyncio.Task[None] | None = None
         self._active: dict[str, asyncio.Task[None]] = {}
         self._active_instance_ids: dict[str, str] = {}
+        # Rows being settled by the orphan paths, so the sweep and a dying task cannot both
+        # reconcile the same generation, and rows the last sweep saw but chose to leave alone.
+        self._reconciling: set[str] = set()
+        self._orphan_candidates: set[str] = set()
+        self._orphan_attempts: dict[str, float] = {}
+        self._orphan_tasks: set[asyncio.Task[None]] = set()
+        self._orphan_task: asyncio.Task[None] | None = None
+        self._orphan_reconciliations = 0
+        self._last_orphan_at: datetime | None = None
+        self._last_orphan_reason: str | None = None
         self._progress_trackers: dict[str, _ProgressTracker] = {}
         self._dispatcher_started = asyncio.Event()
         self._dispatcher_state: DispatcherState = "not_started"
@@ -156,6 +166,13 @@ class QueueWorker:
         self._health_task = asyncio.create_task(
             self._supervise_monitor("external-health-monitor", self._health_loop),
             name="external-health-monitor",
+        )
+        self._orphan_task = asyncio.create_task(
+            self._supervise_monitor(
+                "orphan-reconciliation",
+                self._orphan_reconciliation_loop,
+            ),
+            name="orphan-reconciliation",
         )
         if getattr(self.ollama, "watch_router", None) is not None:
             # One LLM Router subscription for the process lifetime: it reads the capabilities
@@ -184,23 +201,29 @@ class QueueWorker:
                 self._main_task,
                 self._dispatcher_task,
                 self._health_task,
+                getattr(self, "_orphan_task", None),
                 getattr(self, "_router_task", None),
                 self._maintenance_task,
             )
             if task
         ]
-        active_tasks = list(self._active.values())
+        active_tasks = [*self._active.values(), *getattr(self, "_orphan_tasks", ())]
         for task in tasks:
             task.cancel()
         for task in active_tasks:
             task.cancel()
         await asyncio.gather(*tasks, *active_tasks, return_exceptions=True)
         self._active.clear()
+        getattr(self, "_orphan_tasks", set()).clear()
+        getattr(self, "_orphan_candidates", set()).clear()
+        getattr(self, "_orphan_attempts", {}).clear()
+        getattr(self, "_reconciling", set()).clear()
         getattr(self, "_active_instance_ids", {}).clear()
         getattr(self, "_execution_observations", {}).clear()
         self._main_task = None
         self._dispatcher_task = None
         self._health_task = None
+        self._orphan_task = None
         self._router_task = None
         self._maintenance_task = None
         self._dispatcher_state = "stopped"
@@ -434,8 +457,219 @@ class QueueWorker:
             task.result()
         except asyncio.CancelledError:
             pass
+        except Exception as error:
+            logger.exception(
+                "generation_task_failed",
+                extra={"generation_id": generation_id, "exception_class": type(error).__name__},
+            )
+            # The row is still in flight and this process no longer has anything watching it.
+            # Logging that and moving on left the durable state pointing at a coroutine that no
+            # longer existed: the generation never completed, and the coordinator's idle gate
+            # went on believing it was running.
+            self._schedule_orphan_reconciliation(generation_id, reason="task_failed")
+
+    def _schedule_orphan_reconciliation(self, generation_id: str, *, reason: str) -> None:
+        """Settle a durable in-flight row that no coroutine of this process owns any more.
+
+        Shutdown is the one case that opts out: stopping cancels every monitor, so the rows
+        still in flight are legitimately unfinished and startup reconciliation is the path
+        that knows how to ask ComfyUI what happened to them.
+        """
+
+        if self._stop.is_set() or generation_id in self._reconciling:
+            return
+        self._reconciling.add(generation_id)
+        self._orphan_reconciliations += 1
+        self._last_orphan_at = datetime.now(UTC)
+        self._last_orphan_reason = reason
+        logger.warning(
+            "generation_orphan_reconciliation",
+            extra={"generation_id": generation_id, "reason": reason},
+        )
+        attempt = self._orphan_attempts.get(generation_id)
+        self._orphan_attempts[generation_id] = time.monotonic()
+        # The first sighting is acted on at once. Repeated sightings of the same row wait out one
+        # interval, so a monitor that dies again the moment it is restarted cannot turn into a
+        # loop that hammers the runtime and the log.
+        delay = (
+            0.0
+            if attempt is None
+            else max(
+                0.0,
+                self.settings.orphan_reconciliation_interval_seconds - (time.monotonic() - attempt),
+            )
+        )
+        task = asyncio.create_task(
+            self._reconcile_orphan(generation_id, reason=reason, delay=delay),
+            name=f"generation-orphan-{generation_id}",
+        )
+        self._orphan_tasks.add(task)
+        task.add_done_callback(self._orphan_tasks.discard)
+
+    async def _reconcile_orphan(self, generation_id: str, *, reason: str, delay: float) -> None:
+        try:
+            if delay:
+                await asyncio.sleep(delay)
+            await self._reconcile_orphan_row(generation_id)
+        except asyncio.CancelledError:
+            raise
         except Exception:
-            logger.exception("generation_task_failed", extra={"generation_id": generation_id})
+            logger.exception(
+                "generation_orphan_reconciliation_failed",
+                extra={"generation_id": generation_id, "reason": reason},
+            )
+        finally:
+            self._reconciling.discard(generation_id)
+
+    async def _orphan_reconciliation_loop(self) -> None:
+        """Settle in-flight rows at runtime, not only at process start.
+
+        Startup reconciliation knows how to ask ComfyUI what happened to a prompt this process
+        never watched finish, but it ran once, before the first request. A row orphaned hours
+        later — a monitor that died of a failed write, a Cancel that assumed a live monitor —
+        stayed in flight until the next restart, holding a queue slot and, for auto generation,
+        the whole loop.
+        """
+
+        while not self._stop.is_set():
+            # One interval of grace before the first look. Startup reconciliation has just
+            # settled every in-flight row this process inherited, and anything claimed since is
+            # the dispatcher's own work; sweeping immediately would only compete with startup
+            # for the database.
+            if await self._wait_for_stop_or_backoff(
+                self.settings.orphan_reconciliation_interval_seconds
+            ):
+                return
+            try:
+                await self._orphan_sweep_pass()
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                # One failed pass is a locked database or an unwell runtime, not a reason to
+                # stop looking: the next tick tries again, the way the dispatcher does.
+                logger.exception("generation_orphan_sweep_failed")
+
+    async def _orphan_sweep_pass(self) -> None:
+        for generation_id in await _run_blocking(self._prepare_orphan_sweep):
+            if generation_id in self._active or generation_id in self._reconciling:
+                continue
+            if generation_id not in self._orphan_candidates:
+                # Confirmed on two consecutive passes. A row being claimed right now is briefly
+                # in flight with no task of its own, and one interval is far longer than a claim
+                # takes, so a single sighting is not yet evidence of an orphan.
+                self._orphan_candidates.add(generation_id)
+                continue
+            self._orphan_candidates.discard(generation_id)
+            self._schedule_orphan_reconciliation(generation_id, reason="no_monitor")
+
+    def _prepare_orphan_sweep(self) -> list[str]:
+        """Rows still in flight that this process cannot be making progress on.
+
+        A queued row is never a candidate: it is the dispatcher's work, and it waits with no
+        coroutine by design. Everything else in flight either has a live monitor, which keeps
+        it out of here, or is settled from ComfyUI's answer about it.
+        """
+
+        with self.session_factory() as session:
+            rows = session.scalars(
+                select(Generation.id).where(
+                    Generation.status.in_(
+                        [
+                            GenerationStatus.DISPATCHING,
+                            GenerationStatus.RUNNING,
+                            GenerationStatus.CANCEL_REQUESTED,
+                        ]
+                    )
+                )
+            ).all()
+        return [str(row_id) for row_id in rows]
+
+    async def _reconcile_orphan_row(self, generation_id: str) -> None:
+        """Settle one in-flight row this process owns no more, however it got that way."""
+
+        row = await _run_blocking(self._read_orphan_row, generation_id)
+        if row is None:
+            # Terminal, or deleted: nothing left to remember about this row.
+            self._orphan_attempts.pop(generation_id, None)
+            return
+        status, prompt_id, instance_id = row
+        instance_id = instance_id or str(self.image_pool.primary_id)
+        if status == GenerationStatus.CANCEL_REQUESTED and await self._cancel_is_final(
+            generation_id, prompt_id, instance_id
+        ):
+            return
+        if prompt_id:
+            await self._reconcile_prompt_orphan(generation_id, instance_id, str(prompt_id))
+            return
+        if status == GenerationStatus.CANCEL_REQUESTED:
+            # The user asked for this to stop and the monitor that would have honoured the
+            # request is gone, so honour it here against the row as it stands.
+            await self._finish_without_execution(generation_id, cancelled=True)
+            return
+        event = await _run_blocking(self._requeue_unsubmitted_row, generation_id)
+        if event is not None:
+            await self._publish_event_best_effort(event, generation_id=generation_id)
+
+    async def _cancel_is_final(
+        self, generation_id: str, prompt_id: str | None, instance_id: str
+    ) -> bool:
+        """Finish a pending Cancel the runtime says is already over, and report whether it did.
+
+        A Cancel is normally carried out by the monitor watching the prompt. With no monitor,
+        the request has nowhere to go, and reconciling the row from ComfyUI's history alone
+        would record the account's own Cancel as an unexplained interruption. So when the
+        runtime answers that this prompt is neither queued nor producing history, the Cancel is
+        honoured as the outcome it was. When the runtime cannot be reached this returns False:
+        finishing a row the runtime may still be working on would destroy real state.
+        """
+
+        if not prompt_id:
+            return False
+        try:
+            adapter = self._adapter_for_instance(instance_id)
+            queued = prompt_id in _collect_prompt_ids(await adapter.queue())
+            history = await adapter.history(prompt_id)
+        except (AppError, httpx.HTTPError, OSError):
+            return False
+        if queued or history is None or _history_terminal(history):
+            return False
+        await self._finalize(generation_id, history=history, outcome="cancelled", comfyui=adapter)
+        return True
+
+    def _read_orphan_row(
+        self, generation_id: str
+    ) -> tuple[GenerationStatus, str | None, str | None] | None:
+        with self.session_factory() as session:
+            generation = session.get(Generation, generation_id)
+            if generation is None or generation.status not in ACTIVE_STATUSES:
+                return None
+            return generation.status, generation.comfyui_prompt_id, generation.comfyui_instance_id
+
+    def _requeue_unsubmitted_row(self, generation_id: str) -> GenerationEvent | None:
+        """Return a claimed row that never reached ComfyUI to the pool that can run it again."""
+
+        with self.session_factory() as session:
+            generation = session.get(Generation, generation_id)
+            if (
+                generation is None
+                or generation.status not in ACTIVE_STATUSES
+                or generation.comfyui_prompt_id
+            ):
+                return None
+            generation.status = GenerationStatus.QUEUED
+            generation.submitted_graph_json = None
+            generation.submitted_graph_sha256 = None
+            generation.progress_json = None
+            generation.comfyui_instance_id = None
+            generation.comfyui_instance_label = None
+            event = add_generation_event(
+                session,
+                generation,
+                "generation.requeued",
+                {"reason": "Recovered before ComfyUI submission."},
+            )
+            session.commit()
+            return event
 
     def _reap_active_tasks(self) -> None:
         for generation_id, task in list(self._active.items()):
@@ -643,6 +877,15 @@ class QueueWorker:
             "router_subscriber": self._monitor_snapshot(
                 "llm-router-subscriber", getattr(self, "_router_task", None)
             ),
+            "orphan_reconciliation": self._monitor_snapshot(
+                "orphan-reconciliation", getattr(self, "_orphan_task", None)
+            ),
+            # Times this process stepped in to settle a row it no longer owned, and why it
+            # noticed. A number that only ever goes up is the difference between a runtime that
+            # heals itself and one quietly accumulating rows nobody is watching.
+            "orphan_reconciliations": self._orphan_reconciliations,
+            "last_orphan_at": self._last_orphan_at.isoformat() if self._last_orphan_at else None,
+            "last_orphan_reason": self._last_orphan_reason,
         }
 
     def _observe_supervisor_done(self, task: asyncio.Task[None]) -> None:
@@ -3115,91 +3358,106 @@ class QueueWorker:
                 generation_id=generation_id,
             )
         for generation_id, instance_id, prompt_id in prompt_jobs:
-            try:
-                comfyui = self._adapter_for_instance(instance_id)
-            except AppError as exc:
+            await self._reconcile_prompt_orphan(generation_id, instance_id, prompt_id)
+
+    async def _reconcile_prompt_orphan(
+        self,
+        generation_id: str,
+        instance_id: str,
+        prompt_id: str,
+    ) -> None:
+        """Settle one durable in-flight prompt this process has no monitor for.
+
+        The same question at startup and while running: is ComfyUI still working on it, did
+        it finish while nobody was watching, or did it die? Answering it only at process
+        start is what let a row orphaned later hold its queue slot until the next restart.
+        """
+
+        try:
+            comfyui = self._adapter_for_instance(instance_id)
+        except AppError as exc:
+            await self._record_reconciliation_error(generation_id, exc)
+            await self._finalize(
+                generation_id,
+                history={},
+                outcome="interrupted",
+            )
+            return
+        history = None
+        history_reachable = True
+        try:
+            history = await comfyui.history(prompt_id)
+        except Exception:
+            history_reachable = False
+        terminal = _history_terminal(history)
+        if terminal:
+            await self._finalize(
+                generation_id,
+                history=history or {},
+                outcome=terminal,
+                comfyui=comfyui,
+            )
+            return
+        queue_reachable = True
+        try:
+            queue = await comfyui.queue()
+            queued_ids = _collect_prompt_ids(queue)
+        except Exception:
+            queue_reachable = False
+            queued_ids = set()
+        if prompt_id in queued_ids or not (history_reachable and queue_reachable):
+            self._start_generation_task(
+                generation_id,
+                self._monitor(generation_id, prompt_id, comfyui=comfyui),
+                name=f"generation-recovered-{generation_id}",
+                instance_id=instance_id,
+            )
+            return
+        await asyncio.sleep(self.settings.reconciliation_grace_seconds)
+        try:
+            history = await self._wait_for_history(
+                prompt_id,
+                generation_id=generation_id,
+                initial_history=history,
+                raise_unreachable=True,
+                comfyui=comfyui,
+            )
+            queue = await comfyui.queue()
+            queued_ids = _collect_prompt_ids(queue)
+        except Exception as exc:
+            if isinstance(exc, AppError):
                 await self._record_reconciliation_error(generation_id, exc)
-                await self._finalize(
-                    generation_id,
-                    history={},
-                    outcome="interrupted",
-                )
-                continue
-            history = None
-            history_reachable = True
-            try:
-                history = await comfyui.history(prompt_id)
-            except Exception:
-                history_reachable = False
-            terminal = _history_terminal(history)
-            if terminal:
-                await self._finalize(
-                    generation_id,
-                    history=history or {},
-                    outcome=terminal,
-                    comfyui=comfyui,
-                )
-                continue
-            queue_reachable = True
-            try:
-                queue = await comfyui.queue()
-                queued_ids = _collect_prompt_ids(queue)
-            except Exception:
-                queue_reachable = False
-                queued_ids = set()
-            if prompt_id in queued_ids or not (history_reachable and queue_reachable):
-                self._start_generation_task(
-                    generation_id,
-                    self._monitor(generation_id, prompt_id, comfyui=comfyui),
-                    name=f"generation-recovered-{generation_id}",
-                    instance_id=instance_id,
-                )
-                continue
-            await asyncio.sleep(self.settings.reconciliation_grace_seconds)
-            try:
-                history = await self._wait_for_history(
-                    prompt_id,
-                    generation_id=generation_id,
-                    initial_history=history,
-                    raise_unreachable=True,
-                    comfyui=comfyui,
-                )
-                queue = await comfyui.queue()
-                queued_ids = _collect_prompt_ids(queue)
-            except Exception as exc:
-                if isinstance(exc, AppError):
-                    await self._record_reconciliation_error(generation_id, exc)
-                # The service became unavailable during the grace period. Preserve the
-                # in-flight state and let the monitor reconcile after connectivity returns.
-                self._start_generation_task(
-                    generation_id,
-                    self._monitor(generation_id, prompt_id, comfyui=comfyui),
-                    name=f"generation-recovered-{generation_id}",
-                    instance_id=instance_id,
-                )
-                continue
-            terminal = _history_terminal(history)
-            if terminal:
-                await self._finalize(
-                    generation_id,
-                    history=history or {},
-                    outcome=terminal,
-                    comfyui=comfyui,
-                )
-            elif prompt_id in queued_ids:
-                self._start_generation_task(
-                    generation_id,
-                    self._monitor(generation_id, prompt_id, comfyui=comfyui),
-                    name=f"generation-recovered-{generation_id}",
-                    instance_id=instance_id,
-                )
-            else:
-                await self._finalize(
-                    generation_id,
-                    history=history or {},
-                    outcome="interrupted",
-                    comfyui=comfyui,
-                )
+            # The service became unavailable during the grace period. Preserve the
+            # in-flight state and let the monitor reconcile after connectivity returns.
+            self._start_generation_task(
+                generation_id,
+                self._monitor(generation_id, prompt_id, comfyui=comfyui),
+                name=f"generation-recovered-{generation_id}",
+                instance_id=instance_id,
+            )
+            return
+        terminal = _history_terminal(history)
+        if terminal:
+            await self._finalize(
+                generation_id,
+                history=history or {},
+                outcome=terminal,
+                comfyui=comfyui,
+            )
+        elif prompt_id in queued_ids:
+            self._start_generation_task(
+                generation_id,
+                self._monitor(generation_id, prompt_id, comfyui=comfyui),
+                name=f"generation-recovered-{generation_id}",
+                instance_id=instance_id,
+            )
+        else:
+            await self._finalize(
+                generation_id,
+                history=history or {},
+                outcome="interrupted",
+                comfyui=comfyui,
+            )
 
     async def _run_startup_maintenance(self) -> None:
         """Historical retention and remote cleanup must not gate queue readiness."""

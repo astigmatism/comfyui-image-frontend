@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import sqlite3
 import time
 from typing import Any
 
@@ -16,7 +17,8 @@ from app.services.queue_worker import (
     _is_better_presentation_candidate,
 )
 from fastapi.testclient import TestClient
-from tests.conftest import change_password, create_user, login
+from sqlalchemy.exc import OperationalError
+from tests.conftest import change_password, create_user, csrf, login
 from tests.fake_services import make_png
 from tests.helpers import (
     ADMIN_PASSWORD,
@@ -482,3 +484,99 @@ def test_empty_catalog_recovers_when_comfyui_returns_without_application_restart
         accepted = create_generation(client, "catalog recovered generation", seed=17)
         complete = wait_for_status(client, accepted["id"], "succeeded")
         assert complete["best_available_artifact_id"] is not None
+
+
+def test_a_generation_task_that_dies_is_reconciled_without_a_restart(
+    settings_factory, fake_state, monkeypatch
+) -> None:
+    # The lock that started this: a progress write failed, the monitor died with it, and nothing
+    # noticed. The row stayed in flight, which read to every other part of the system as work in
+    # progress, until the appliance was restarted.
+    settings = settings_factory(
+        enable_background_worker=True, orphan_reconciliation_interval_seconds=0.25
+    )
+    with TestClient(create_app(settings)) as client:
+        provision_user(client, username="task.death.recovery")
+        generation = create_generation(client, "dies while rendering", seed=424)
+        wait_for_status(client, generation["id"], "running", timeout=8)
+
+        worker = client.app.state.container.worker
+        real_flush = worker._flush_pending_progress
+        failures = 1
+
+        async def die_once(*args: Any, **kwargs: Any) -> None:
+            nonlocal failures
+            if failures:
+                failures -= 1
+                raise OperationalError(
+                    "UPDATE generations", {}, sqlite3.OperationalError("database is locked")
+                )
+            await real_flush(*args, **kwargs)
+
+        monkeypatch.setattr(worker, "_flush_pending_progress", die_once)
+
+        settled = wait_for_status(client, generation["id"], "succeeded", timeout=10)
+        health = worker.health_snapshot()
+
+        assert settled["best_available_artifact_id"] is not None
+        assert health["orphan_reconciliations"] >= 1
+        assert health["last_orphan_reason"] == "task_failed"
+
+
+def test_a_cancel_without_a_monitor_completes_instead_of_waiting_for_a_restart(
+    settings_factory, fake_state
+) -> None:
+    # A Cancel is carried out by the monitor watching the prompt. With no monitor it was a
+    # request in search of a coroutine, and the row sat at "cancelling" for the rest of the day.
+    fake_state.orphan_prompt_substrings.add("cancelled with no monitor")
+    settings = settings_factory(
+        enable_background_worker=True, orphan_reconciliation_interval_seconds=0.25
+    )
+    with TestClient(create_app(settings)) as client:
+        provision_user(client, username="cancel.no.monitor")
+        generation = create_generation(client, "cancelled with no monitor", seed=425)
+        wait_for_status(client, generation["id"], "running", timeout=8)
+
+        worker = client.app.state.container.worker
+        client.portal.call(worker._active[generation["id"]].cancel)
+        cancel = client.post(
+            f"/api/generations/{generation['id']}/cancel",
+            headers={"X-CSRF-Token": csrf(client)},
+        )
+        assert cancel.status_code == 200, cancel.text
+
+        settled = wait_for_generation(
+            client,
+            generation["id"],
+            lambda item: item["status"].startswith("cancelled"),
+            timeout=10,
+        )
+        health = worker.health_snapshot()
+
+        # The account asked for this to stop; it is recorded as a cancellation, with whatever the
+        # runtime had already produced, and not as an unexplained interruption.
+        assert settled["status"].startswith("cancelled")
+        assert settled["error_code"] != "execution_interrupted"
+        assert health["orphan_reconciliations"] >= 1
+
+
+def test_live_and_queued_work_are_never_swept(settings_factory, fake_state) -> None:
+    # The sweep must not mistake work for abandoned work: a generation the runtime is still
+    # finishing, and one waiting its turn with no coroutine at all by design, are both normal.
+    settings = settings_factory(
+        enable_background_worker=True,
+        orphan_reconciliation_interval_seconds=0.1,
+        comfyui_concurrency=1,
+    )
+    with TestClient(create_app(settings)) as client:
+        provision_user(client, username="sweep.patience")
+        running = create_generation(client, "sweep first", seed=426)
+        waiting = create_generation(client, "sweep second", seed=427)
+
+        first = wait_for_status(client, running["id"], "succeeded", timeout=10)
+        second = wait_for_status(client, waiting["id"], "succeeded", timeout=10)
+        health = client.app.state.container.worker.health_snapshot()
+
+        assert first["best_available_artifact_id"] is not None
+        assert second["best_available_artifact_id"] is not None
+        assert health["orphan_reconciliations"] == 0

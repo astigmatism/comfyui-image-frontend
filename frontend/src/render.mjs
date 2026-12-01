@@ -2650,6 +2650,14 @@ export function serverControlsMarkup(state) {
   </div>`;
 }
 
+function waitingAge(seconds) {
+  const value = Number(seconds);
+  if (!Number.isFinite(value) || value < 0) return "a moment";
+  if (value < 90) return `${Math.round(value)} s`;
+  if (value < 5400) return `${Math.round(value / 60)} min`;
+  return `${Math.round(value / 3600)} h`;
+}
+
 export function automationStatusMarkup(state) {
   const auto = state.automation;
   const syncStatus = state.autoSettingsStatus;
@@ -2657,11 +2665,15 @@ export function automationStatusMarkup(state) {
   const blocked = auto?.status === "blocked";
   const reason = auto?.enabled && auto.message && (blocked || auto.status === "retrying")
     ? `<p class="automation-status-message${blocked ? " is-blocked" : ""}" role="${blocked ? "alert" : "status"}">${escapeHtml(auto.message)}</p>` : "";
+  // "Waiting" with no error looks exactly like "about to start". When the server says what the
+  // loop is waiting on, and for how long, say that too — including when the answer is hours.
+  const waiting = auto?.enabled && auto.waiting_reason
+    ? `<p class="automation-status-message" role="status">Waiting on ${auto.waiting_reason === "preparation_active" ? "a prompt" : "an image"} that started ${escapeHtml(waitingAge(auto.waiting_age_seconds))} ago.</p>` : "";
   const retry = auto?.status === "blocked" && auto.error_code !== "collection_deleted"
     ? '<button class="button low" data-action="retry-auto-generate">Retry Auto-generate</button>' : "";
   const error = ["error", "conflict"].includes(syncStatus) && state.autoSettingsMessage
     ? `<div class="auto-settings-status" role="alert">${escapeHtml(state.autoSettingsMessage)}<button class="button low" data-action="retry-auto-settings">Retry changes</button></div>` : "";
-  return reason + retry + error;
+  return reason + waiting + retry + error;
 }
 
 export function sharedSettingsStatusMarkup(state) {

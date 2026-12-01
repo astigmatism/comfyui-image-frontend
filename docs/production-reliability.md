@@ -35,6 +35,17 @@ use narrow database projections, and never compact active generations. Slow or
 failed housekeeping cannot prevent queued work from running. Shutdown cancels
 housekeeping while allowing its current database operation to finish.
 
+Startup is the only reconciliation that gates anything. The same question — is the
+runtime still working on this prompt, did it finish unseen, or did it die — also
+runs on its own interval, for rows this process no longer has a monitor for: a
+generation task that fails with its row in flight is reconciled as it dies, and a
+sweep confirms a candidate on two consecutive passes before settling it, so a row
+mid-claim and a queued row waiting for the dispatcher are never mistaken for
+abandoned work. A row the runtime still reports as queued or producing history gets
+a monitor rather than a verdict. Reaching no answer at all leaves the row alone:
+settling a generation the runtime may still be working on would destroy real state
+to record a guess.
+
 The browser shares four thumbnail fetches across galleries and collections, prioritizes
 visible images over the 600px preload margin, deduplicates URLs, and cancels obsolete
 work. Images remain behind static placeholders until decoded; gallery updates retain

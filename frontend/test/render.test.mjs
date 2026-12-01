@@ -3163,6 +3163,20 @@ test("a blocked or retrying automation explains why nothing is running", () => {
   assert.equal(automationStatusMarkup({ automation: { enabled: false, status: "blocked", message: "stale" } }).includes("stale"), false);
 });
 
+test("an enabled automation that is waiting says what it is waiting on", () => {
+  const waiting = (waiting_reason, waiting_age_seconds, status = "waiting") => automationStatusMarkup({
+    automation: { enabled: true, status, waiting_reason, waiting_age_seconds },
+  });
+  assert.match(waiting("generation_active", 28_800), /<p class="automation-status-message" role="status">Waiting on an image that started 8 h ago\.<\/p>/);
+  assert.match(waiting("generation_active", 45), /Waiting on an image that started 45 s ago\./);
+  assert.match(waiting("preparation_active", 600), /Waiting on a prompt that started 10 min ago\./);
+  assert.match(waiting("generation_active", undefined), /Waiting on an image that started a moment ago\./);
+  assert.match(waiting("generation_active", 45, "generating"), /role="status"/);
+  // Nothing is claimed when the server found nothing to wait on, and a switched-off loop says nothing at all.
+  assert.equal(automationStatusMarkup({ automation: { enabled: true, status: "waiting" } }), "");
+  assert.equal(automationStatusMarkup({ automation: { enabled: false, status: "waiting", waiting_reason: "generation_active", waiting_age_seconds: 28_800 } }), "");
+});
+
 test("Creative Direction warns about an unfilled template placeholder", () => {
   const direction = "3. New pose: [DESCRIBE THE NEW POSE HERE — stance, both hand positions, body angle, head and gaze direction]";
   const warned = creativeDirectionWarningMarkup("creative-direction", direction);
