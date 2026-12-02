@@ -7587,7 +7587,8 @@ button.lm-summary-thumb:hover {
 .demo-reel-status-note { color: var(--muted); font-style: italic; }
 .demo-reel-status-entries { display: grid; gap: 2px; margin: 0; padding: 0; list-style: none; overflow-wrap: anywhere; }
 .demo-reel-status-ellipsis { color: var(--muted); }
-.demo-reel-status-action { min-height: 28px; padding: 0 10px; font-size: .74rem; justify-self: start; }
+.demo-reel-status-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.demo-reel-status-action { min-height: 28px; padding: 0 10px; font-size: .74rem; }
 .demo-reel-index-heading { grid-column: 1 / -1; margin: 0 0 var(--space-4); }
 .demo-reel-index-heading h2 { margin: 0; font-size: 1.1rem; }
 .demo-reel-index-heading p { margin: 4px 0 0; color: var(--text-soft); font-size: .8rem; }

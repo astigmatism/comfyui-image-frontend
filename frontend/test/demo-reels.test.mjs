@@ -110,6 +110,9 @@ test("an administrator gets the switch, the retry and the settings; everyone els
   assert.deepEqual([...admin.matchAll(/data-action="(demo-reel-[a-z]+)"/g)].map((match) => match[1]), [
     "demo-reel-pause", "demo-reel-retry", "demo-reel-settings",
   ]);
+  // The three acts belong to one line above the images rather than to three rows of it, which is
+  // what the strip's grid does to anything it is handed loose.
+  assert.match(admin, /<span class="demo-reel-status-actions"><button[\s\S]*?data-action="demo-reel-settings"[\s\S]*?<\/span>$/);
   // Pause and resume are one switch, so the strip offers the position it is not in.
   const paused = demoReelStatusStripMarkup(status({ can_manage: true, paused: true }));
   assert.match(paused, /data-action="demo-reel-resume"/);

@@ -8,7 +8,10 @@ viewer, and details dialog, with nothing reel-specific rebuilt behind them. Grou
 does what the reel's own headings used to do: one slot's prompt, rendered across
 checkpoints, is one prompt run, so **Grouped** reads slot by slot and **By
 checkpoint** reads model family by family, both of them the gallery's own layouts
-rather than a reel's imitation of one.
+rather than a reel's imitation of one. A section is therefore headed the way the
+gallery heads it — what changed between the prompts, and how many images are in the
+run — rather than by the slot's title, which is a thing of the settings that produce
+an image and not of the image.
 
 The images belong to the reel rather than to whoever is looking, so a browsing account can
 favorite, download, copy, recall, and re-run them, and cannot move or delete them: moving

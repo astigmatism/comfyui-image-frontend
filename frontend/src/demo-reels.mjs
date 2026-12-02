@@ -95,7 +95,7 @@ export function demoReelStatusStripMarkup(status, { error = null } = {}) {
   // Pause and resume are one switch, so the strip offers the position it is not in, and carries
   // the settings' revision with the click through the state that read this payload.
   const controls = status.can_manage
-    ? `${button(status.paused ? "demo-reel-resume" : "demo-reel-pause", status.paused ? "Resume" : "Pause", status.paused ? "Let the idle worker make Demo Reel images again" : "Stop making new Demo Reel images")}${button("demo-reel-retry", "Retry", "Try the blocked and failed images again during the next idle period")}${button("demo-reel-settings", "Demo Reel settings", "Open the settings that every Demo Reel shares")}`
+    ? `<span class="demo-reel-status-actions">${button(status.paused ? "demo-reel-resume" : "demo-reel-pause", status.paused ? "Resume" : "Pause", status.paused ? "Let the idle worker make Demo Reel images again" : "Stop making new Demo Reel images")}${button("demo-reel-retry", "Retry", "Try the blocked and failed images again during the next idle period")}${button("demo-reel-settings", "Demo Reel settings", "Open the settings that every Demo Reel shares")}</span>`
     : '<p class="demo-reel-status-note">These images are made by the appliance while the machine is idle.</p>';
   const rows = [
     ...pending.map((row) => `<li${row.title ? ` title="${escape(row.title)}"` : ""}>${escape(row.text)}</li>`),

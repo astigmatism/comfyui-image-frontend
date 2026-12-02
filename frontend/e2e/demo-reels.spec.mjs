@@ -219,6 +219,7 @@ async function reelApi(page, options = {}) {
     checkpoint_label: checkpoint,
     checkpoint_id: checkpoint.toLowerCase(),
     prompt: "a studio portrait of Alpha",
+    prompt_fingerprint: `slot-${id}`,
     accepted_at: new Date(Date.UTC(2026, 8, 24, 12, 0, id.endsWith("1") ? 1 : 0)).toISOString(),
     expected_width: 1024,
     expected_height: 768,
@@ -275,6 +276,40 @@ async function reelApi(page, options = {}) {
     else if (path === "/api/auto-generation") result = { enabled: false, status: "disabled", revision: 1 };
     else if (path === "/api/generation-activity") result = { remaining_count: 0, collections: [], run: null };
     else if (path === "/api/gallery/prompt-rerun") result = [];
+    // Browsing a reel is browsing the gallery, and the gallery asks the appliance two more
+    // questions of its own: which prompt run each image belongs to, and how many images each
+    // checkpoint has. A fake that leaves those unanswered still draws a wall of cards, which is
+    // precisely why they are answered here — an anonymous section and a missing count are the
+    // difference between the reel reading slot by slot and merely looking like it does.
+    else if (path === "/api/gallery/prompt-groups/lookup") {
+      const wanted = new Set(request.postDataJSON()?.generation_ids || []);
+      result = [...fixture.images, ...fixture.personal]
+        .filter((item) => wanted.has(item.id))
+        .map((item) => ({
+          generation_id: item.id,
+          group: {
+            id: `group-${item.prompt_fingerprint}`,
+            generation_count: 1,
+            previous_generation_id: null,
+            after_cursor: "",
+          },
+        }));
+    } else if (path === "/api/gallery/checkpoints" || path === "/api/gallery/items") {
+      // Both reads take the collection being viewed, so the reel answers for the reel and Home
+      // keeps answering for Home.
+      const scoped = query.get("collection_id") === reelCollection ? fixture.images : fixture.personal;
+      if (path === "/api/gallery/checkpoints") {
+        const counts = new Map();
+        for (const item of scoped) counts.set(item.checkpoint_id, (counts.get(item.checkpoint_id) || 0) + 1);
+        result = [...counts].map(([checkpoint_key, generation_count]) => ({ checkpoint_key, generation_count }));
+      } else {
+        const key = query.get("checkpoint_key");
+        result = {
+          generations: key ? scoped.filter((item) => item.checkpoint_id === key) : scoped,
+          collection_ids: [],
+        };
+      }
+    }
     else if (["/api/services", "/api/runs", "/api/prompt-generations", "/api/generation-preparations", "/api/comfyui-instances/defaults"].includes(path)) result = [];
     // Prompt Re-run asks whether a source could take the prompts at all, so the reel needs one.
     else if (path === "/api/workflows" || path.startsWith("/api/workflows/")) result = [{
@@ -308,6 +343,25 @@ test("a Demo Reel is browsed in the main gallery, and a shared image offers only
   const errors = [];
   page.on("pageerror", (error) => errors.push(error.message));
   const fixture = await reelApi(page);
+  // A toast disappears on its own, so anything that failed while nobody was looking would be gone
+  // before an assertion could read the screen. This keeps whatever appears, across the reloads the
+  // journey performs, and the test says so at the end.
+  await page.addInitScript(() => {
+    const key = "cif-e2e-error-toasts";
+    const seen = JSON.parse(sessionStorage.getItem(key) || "[]");
+    const start = () => new MutationObserver((records) => {
+      for (const { addedNodes } of records) {
+        for (const node of addedNodes) {
+          if (node.nodeType === 1 && node.classList?.contains("toast") && node.classList.contains("error")) {
+            seen.push(node.textContent);
+            sessionStorage.setItem(key, JSON.stringify(seen));
+          }
+        }
+      }
+    }).observe(document.documentElement, { childList: true, subtree: true });
+    if (document.documentElement) start();
+    else document.addEventListener("DOMContentLoaded", start, { once: true });
+  });
   await page.goto("/");
   await expect(page.locator("#gallery")).toBeVisible();
   // The way in sits beside the account menu, and only exists once there is a reel to open.
@@ -333,6 +387,23 @@ test("a Demo Reel is browsed in the main gallery, and a shared image offers only
   const first = cardOf(page, "reel-0");
   await expect(first.locator(".card-media img")).toHaveAttribute("data-thumbnail-state", "ready");
   await expect(first.locator(".checkpoint-name")).toHaveText("Flux Dev");
+  // The reel's two images came from two prompt slots, and the gallery reads them that way because
+  // the appliance said which run each belongs to: a section the viewer can select and compare,
+  // rather than the anonymous fallback drawn around each card when nobody answers.
+  const groups = page.locator("#gallery .prompt-group");
+  await expect(groups).toHaveCount(2);
+  await expect(groups.locator(".prompt-group-changes")).toHaveText(["First prompt", "First prompt"]);
+  await expect(page.locator("#gallery .prompt-group-select[disabled]")).toHaveCount(0);
+  // The other grouping a reel leans on, for the same reason: one section per checkpoint, counted
+  // by the appliance rather than by whatever happens to be on screen.
+  await page.locator('[data-gallery-layout="checkpoints"]').click();
+  await expect(page.locator('#gallery [aria-label^="Checkpoint Flux Dev"]')).toHaveCount(1);
+  await expect(page.locator('#gallery [aria-label^="Checkpoint Realvis"]')).toHaveCount(1);
+  await expect(page.locator("#gallery .checkpoint-group .prompt-group-count")).toHaveText([
+    "1 generation",
+    "1 generation",
+  ]);
+  await page.locator('[data-gallery-layout="grouped"]').click();
   // ...with the reel's action row, and the administrator's two extra buttons on it.
   await revealCard(page, first);
   await expect(first.locator(".card-actions.demo-reel-card-actions > *")).toHaveCount(8);
@@ -346,6 +417,9 @@ test("a Demo Reel is browsed in the main gallery, and a shared image offers only
     "Prompt 2 · Realvis — blocked",
   ]);
   await expect(strip.locator(".demo-reel-status-entries li")).toHaveAttribute("title", "The workflow has no checkpoint input");
+  // The picture of the whole view, taken from the top of it: the narration above the grid and the
+  // runs it is narrating about, the way they meet the account that opens the reel.
+  await page.locator("#gallery-viewport").evaluate((node) => { node.scrollTop = 0; });
   await page.screenshot({ path: testInfo.outputPath("demo-reel-gallery-desktop.png"), animations: "disabled" });
   // Nothing pushes into ComfyUI, moves or deletes what every account is reading; favouriting,
   // downloading and copying into one's own folders stay.
@@ -392,6 +466,15 @@ test("a Demo Reel is browsed in the main gallery, and a shared image offers only
   await page.setViewportSize({ width: 1440, height: 1000 });
   // The appliance owner gets its switch and its retry, quoted by the revision this view read.
   await expect(strip.getByRole("button", { name: "Pause", exact: true })).toBeVisible();
+  // The three acts sit in one row, and the whole narration stays a caption rather than a panel -
+  // it is a line about the images, and the images are the reason the page is open.
+  const pauseBox = await strip.getByRole("button", { name: "Pause", exact: true }).boundingBox();
+  const settingsBox = await strip.getByRole("button", { name: "Demo Reel settings", exact: true }).boundingBox();
+  expect(settingsBox.y).toBe(pauseBox.y);
+  expect(settingsBox.x).toBeGreaterThan(pauseBox.x);
+  const adminStripBox = await strip.boundingBox();
+  const screenHeight = page.viewportSize().height;
+  expect(adminStripBox.height).toBeLessThan(screenHeight * 0.25);
   await strip.getByRole("button", { name: "Pause", exact: true }).click();
   expect(fixture.hits.actions.at(-1)).toEqual({ action: "pause", generation_ids: [], revision: 3 });
   await strip.getByRole("button", { name: "Retry", exact: true }).click();
@@ -414,6 +497,10 @@ test("a Demo Reel is browsed in the main gallery, and a shared image offers only
   await revealCard(page, cardOf(page, "reel-0"));
   await expect(cardOf(page, "reel-0").locator(".demo-reel-card-actions > *")).toHaveCount(6);
   await expect(cardOf(page, "reel-0").getByRole("button", { name: "Delete generation" })).toHaveCount(0);
+  // What everybody else gets: the same images and the same progress, and one sentence saying where
+  // they came from instead of a control panel for a machine that is not theirs.
+  await page.locator("#gallery-viewport").evaluate((node) => { node.scrollTop = 0; });
+  await page.screenshot({ path: testInfo.outputPath("demo-reel-gallery-viewer.png"), animations: "disabled" });
   // A LoRA that has left the Demo Reel says it is off above an empty grid rather than waiting for
   // images that are never going to be made.
   fixture.images = [];
@@ -430,6 +517,11 @@ test("a Demo Reel is browsed in the main gallery, and a shared image offers only
   await expect(page.getByRole("button", { name: "Demo Reels", exact: true })).toBeHidden();
   await page.evaluate(() => { window.location.hash = "#/reels"; });
   await expect(page.getByRole("heading", { name: "No Demo Reels yet" })).toBeVisible();
+  // Nothing along the way had to complain. The appliance this view talks to answers every question
+  // the gallery asks it, so no read fell back to a placeholder and no failure surfaced over the
+  // images - which is the difference between a fake that proves the view works and one that merely
+  // lets it draw.
+  expect(await page.evaluate(() => JSON.parse(sessionStorage.getItem("cif-e2e-error-toasts") || "[]"))).toEqual([]);
   expect(errors).toEqual([]);
 });
 
