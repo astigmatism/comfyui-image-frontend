@@ -9,7 +9,7 @@ from uuid import uuid4
 import pytest
 from app.demo_reel_models import DemoReelEntry
 from app.main import create_app
-from app.models import Favorite, LoraLibraryImage, utcnow
+from app.models import Artifact, Favorite, Generation, LoraLibraryImage, utcnow
 from fastapi.testclient import TestClient
 from PIL import Image
 from sqlalchemy import select
@@ -68,6 +68,20 @@ def stored(client, identity: str) -> LoraLibraryImage | None:
         return session.get(LoraLibraryImage, identity)
 
 
+def canonical(client, generation_id: str) -> str:
+    """The artifact one reel image's display picture is derived from.
+
+    A reel reads its images the way every gallery image is read, and that summary names the image to
+    show rather than the file a picture is encoded from, so the derivation's source is read where it
+    lives.
+    """
+
+    with container_of(client).db.session_factory() as session:
+        generation = session.get(Generation, generation_id)
+        assert generation is not None and generation.canonical_artifact_id
+        return str(generation.canonical_artifact_id)
+
+
 def generate(client, path: str, *, rounds=2) -> list[dict]:
     """Produce ``rounds`` reel images, then return the inspected reel's entries.
 
@@ -79,14 +93,14 @@ def generate(client, path: str, *, rounds=2) -> list[dict]:
     for _ in range(rounds):
         tick(client, quiet=True)
         finish(client, jobs(client)[-1].id)
-    return client.get(path).json()["entries"]
+    return client.get(path + "/status").json()["entries"]
 
 
-def favorite(client, path: str, generation_id: str, *, at=None):
-    response = client.post(
-        path + "/actions",
-        headers={"X-CSRF-Token": csrf(client)},
-        json={"action": "favorite", "generation_ids": [generation_id]},
+def favorite(client, generation_id: str, *, at=None):
+    """Bookmark one reel image, which is how a viewer marks somebody else's image as theirs."""
+
+    response = client.put(
+        f"/api/generations/{generation_id}/favorite", headers={"X-CSRF-Token": csrf(client)}
     )
     assert response.status_code == 200, response.text
     if at is not None:
@@ -99,13 +113,47 @@ def favorite(client, path: str, generation_id: str, *, at=None):
     return response
 
 
+def swap_source(client, artifact_id: str, *, edge: int, colour: str) -> str:
+    """Give one reel image known files, and return the path of its small thumbnail.
+
+    The full-resolution original becomes ``edge`` long and ``colour``, and its gallery thumbnail a
+    640 px square of a different colour, so a derived picture says which file it was taken from and
+    how big that file was. The thumbnail's path is what the old derivation used as its source, and
+    what it wrote, so a test can put a row back into the shape that derivation left behind.
+    """
+
+    container = container_of(client)
+    with container.db.session_factory() as session:
+        artifact = session.get(Artifact, artifact_id)
+        assert artifact is not None and artifact.thumbnail_path
+        original, thumbnail = artifact.storage_path, artifact.thumbnail_path
+
+    def write(relative: str, width: int, height: int) -> None:
+        buffer = io.BytesIO()
+        Image.new("RGB", (width, height), colour).save(buffer, "WEBP")
+        (container.assets.data_dir / relative).write_bytes(buffer.getvalue())
+
+    write(original, edge, round(edge * 0.75))
+    write(thumbnail, 640, 480)
+    return thumbnail
+
+
+def stored_picture(client, identity: str) -> Image.Image:
+    """The stored display image of one LoRA, decoded."""
+
+    row = stored(client, identity)
+    assert row is not None and row.storage_path
+    with Image.open(container_of(client).assets.open(row.storage_path)) as picture:
+        return picture.convert("RGB")
+
+
 def test_slot_one_image_becomes_the_lora_picture_and_uploading_is_gone(gallery_client):
     client, detail, _, _ = gallery_client
     item = control(detail)["items"][0]
     assert pictures(client, detail)[item["id"]]["image_url"] is None
 
     _, path = configure(client, detail)
-    ready = [entry for entry in generate(client, path) if entry["generation"]]
+    ready = [entry for entry in generate(client, path) if entry["generation_id"]]
     assert len(ready) == 2
     sweep(client)
 
@@ -114,12 +162,12 @@ def test_slot_one_image_becomes_the_lora_picture_and_uploading_is_gone(gallery_c
     served = client.get(picture["image_url"])
     assert served.status_code == 200
     assert served.headers["content-type"].startswith("image/webp")
-    assert Image.open(io.BytesIO(served.content)).size[0] <= 320
+    assert Image.open(io.BytesIO(served.content)).size[0] <= 720
 
     # The first image of the first slot is the reel's own first card: A before B.
     stored_row = stored(client, item["lora_identity"])
-    assert stored_row.derived_generation_id == ready[0]["generation"]["id"]
-    assert stored_row.derived_artifact_id == ready[0]["generation"]["display_artifact"]["id"]
+    assert stored_row.derived_generation_id == ready[0]["generation_id"]
+    assert stored_row.derived_artifact_id == canonical(client, ready[0]["generation_id"])
 
     upload = client.post(
         f"/api/workflows/{detail['source_key']}/lora-images/loras",
@@ -134,31 +182,29 @@ def test_favoriting_sets_the_picture_and_the_earliest_favorite_keeps_it(gallery_
     identity = control(detail)["items"][0]["lora_identity"]
     _, path = configure(client, detail)
     first, second = (
-        entry["generation"]["id"] for entry in generate(client, path) if entry["generation"]
+        entry["generation_id"] for entry in generate(client, path) if entry["generation_id"]
     )
     sweep(client)
     before = stored(client, identity)
     assert before.derived_generation_id == first
 
     # Favoriting in the reel changes the LoRA's picture without waiting for a sweep.
-    favorite(client, path, second)
+    favorite(client, second)
     assert stored(client, identity).derived_generation_id == second
 
     # A later favorite of another image does not overrule the earlier one.
     now = utcnow()
-    favorite(client, path, second, at=now - timedelta(minutes=5))
-    favorite(client, path, first, at=now)
+    favorite(client, second, at=now - timedelta(minutes=5))
+    favorite(client, first, at=now)
     sweep(client)
     assert stored(client, identity).derived_generation_id == second
 
     # With nothing favorited left, the first image of the slot shows again.
     assert (
-        client.post(
-            path + "/actions",
-            headers={"X-CSRF-Token": csrf(client)},
-            json={"action": "unfavorite", "generation_ids": [second]},
+        client.delete(
+            f"/api/generations/{second}/favorite", headers={"X-CSRF-Token": csrf(client)}
         ).status_code
-        == 200
+        == 204
     )
     assert stored(client, identity).derived_generation_id == first
     assert stored(client, identity).revision > before.revision
@@ -174,15 +220,15 @@ def test_only_the_first_slot_supplies_the_picture(gallery_client):
     first_slot = [entry for entry in entries if entry["slot_id"] == settings["slots"][0]["id"]]
     second_slot = [entry for entry in entries if entry["slot_id"] == settings["slots"][1]["id"]]
     sweep(client)
-    assert stored(client, identity).derived_generation_id == first_slot[0]["generation"]["id"]
+    assert stored(client, identity).derived_generation_id == first_slot[0]["generation_id"]
 
-    favorite(client, path, second_slot[0]["generation"]["id"])
-    assert stored(client, identity).derived_generation_id == first_slot[0]["generation"]["id"]
+    favorite(client, second_slot[0]["generation_id"])
+    assert stored(client, identity).derived_generation_id == first_slot[0]["generation_id"]
 
     # Reordering the slots moves the picture to whichever slot is now first.
     assert update(client, settings, slots=list(reversed(settings["slots"]))).status_code == 200
     sweep(client)
-    assert stored(client, identity).derived_generation_id == second_slot[0]["generation"]["id"]
+    assert stored(client, identity).derived_generation_id == second_slot[0]["generation_id"]
 
 
 def test_every_loras_picture_arrives_before_any_reel_is_complete(gallery_client):
@@ -208,7 +254,7 @@ def test_every_loras_picture_arrives_before_any_reel_is_complete(gallery_client)
             )
         assert slot_id == first_slot
 
-    reel = client.get(path).json()
+    reel = client.get(path + "/status").json()
     assert reel["completed"] < reel["expected"]
 
 
@@ -257,10 +303,10 @@ def test_reconciling_replaces_a_hand_uploaded_picture_once(gallery_client):
         )
         session.commit()
 
-    ready = [entry for entry in generate(client, path) if entry["generation"]]
+    ready = [entry for entry in generate(client, path) if entry["generation_id"]]
     sweep(client)
     replaced = stored(client, identity)
-    assert replaced.derived_generation_id == ready[0]["generation"]["id"]
+    assert replaced.derived_generation_id == ready[0]["generation_id"]
     assert not (assets.data_dir / uploaded.relative_path).is_file()
 
     # A reel that still points at the stored picture rewrites nothing.
@@ -272,15 +318,13 @@ def test_reconciling_replaces_a_hand_uploaded_picture_once(gallery_client):
 def test_a_reel_without_images_leaves_the_picture_empty(gallery_client):
     client, detail, _, _ = gallery_client
     identity = control(detail)["items"][0]["lora_identity"]
-    _, path = configure(client, detail)
+    configure(client, detail)
     sweep(client)
     assert stored(client, identity) is None
     assert pictures(client, detail)[control(detail)["items"][0]["id"]]["image_url"] is None
     assert (
-        client.post(
-            path + "/actions",
-            headers={"X-CSRF-Token": csrf(client)},
-            json={"action": "favorite", "generation_ids": [str(uuid4())]},
+        client.put(
+            f"/api/generations/{uuid4()}/favorite", headers={"X-CSRF-Token": csrf(client)}
         ).status_code
         == 404
     )
@@ -296,10 +340,10 @@ def test_a_second_library_listing_the_same_lora_keeps_its_picture(gallery_client
     client, detail, _, _ = gallery_client
     identity = control(detail)["items"][0]["lora_identity"]
     _, path = configure(client, detail)
-    ready = [entry for entry in generate(client, path) if entry["generation"]]
+    ready = [entry for entry in generate(client, path) if entry["generation_id"]]
     sweep(client)
     before = stored(client, identity)
-    assert before.derived_generation_id == ready[0]["generation"]["id"]
+    assert before.derived_generation_id == ready[0]["generation_id"]
 
     container = container_of(client)
     with container.db.session_factory() as session:
@@ -328,13 +372,13 @@ def test_switching_a_loras_reel_off_erases_its_picture_too(gallery_client):
     client, detail, _, _ = gallery_client
     item = control(detail)["items"][0]
     _, path = configure(client, detail)
-    ready = [entry for entry in generate(client, path) if entry["generation"]]
-    favorite(client, path, ready[1]["generation"]["id"])
+    ready = [entry for entry in generate(client, path) if entry["generation_id"]]
+    favorite(client, ready[1]["generation_id"])
     sweep(client)
     before = stored(client, item["lora_identity"])
     picture = pictures(client, detail)[item["id"]]["image_url"]
     assert picture is not None
-    assert before.derived_generation_id == ready[1]["generation"]["id"]
+    assert before.derived_generation_id == ready[1]["generation_id"]
 
     answer = client.put(
         f"/api/admin/lora-library/krea2/demo-reel/{item['lora_identity']}",
@@ -366,6 +410,88 @@ def test_switching_a_loras_reel_off_erases_its_picture_too(gallery_client):
     assert pictures(client, detail)[item["id"]]["image_url"] is None
 
 
+def test_a_picture_below_the_cap_is_re_derived_from_the_full_resolution_image(gallery_client):
+    """An installed library converges: the next sweep takes the picture from the original.
+
+    Encoding from the slot image's own gallery thumbnail compressed the same pixels twice, and the
+    320 px ceiling threw away most of what survived. The stored row still names the same reel image,
+    so what marks that file as older work is the file itself: smaller than the picture the cap
+    derives, while the full-resolution original has more to give.
+    """
+
+    client, detail, _, _ = gallery_client
+    identity = control(detail)["items"][0]["lora_identity"]
+    _, path = configure(client, detail)
+    source = next(
+        entry["generation_id"]
+        for entry in generate(client, path, rounds=1)
+        if entry["generation_id"]
+    )
+    artifact = canonical(client, source)
+    thumbnail = swap_source(client, artifact, edge=1080, colour="magenta")
+
+    container = container_of(client)
+    with container.db.session_factory() as session:
+        # The picture exactly as the old rule left it, on a library that has been running since
+        # before this build: encoded from the slot image's compressed gallery thumbnail at the old
+        # 320 px ceiling, on a row that names the very image the picture still comes from.
+        session.add(
+            LoraLibraryImage(
+                lora_identity=identity,
+                revision=1,
+                storage_path=thumbnail,
+                derived_generation_id=source,
+                derived_artifact_id=artifact,
+            )
+        )
+        session.commit()
+    before = stored(client, identity)
+    assert max(stored_picture(client, identity).size) == 640
+
+    sweep(client)
+
+    # 720 rather than 640 is the size today's cap derives, and magenta is what only the original
+    # file has: a picture encoded from the thumbnail could not have reached either of them.
+    picture = stored_picture(client, identity)
+    assert max(picture.size) == 720
+    red, green, blue = picture.getpixel((360, 270))
+    assert red > 200 and blue > 200 and green < 100
+    assert not (container.assets.data_dir / thumbnail).is_file()
+    assert stored(client, identity).revision == before.revision + 1
+
+    # Convergence is one pass: the settled picture is the size this derivation makes, so the next
+    # sweep leaves it alone.
+    sweep(client)
+    assert stored(client, identity).revision == before.revision + 1
+
+
+def test_a_source_too_small_for_the_cap_is_re_encoded_once(gallery_client):
+    """Re-derivation is a convergence, not a rewrite on every pass of the idle loop.
+
+    The size check compares a stored picture with what *its* source can supply. A reel image smaller
+    than the cap can never fill it, so comparing with the cap alone would encode a fresh file for it
+    every time the Demo Reel sweep runs.
+    """
+
+    client, detail, _, _ = gallery_client
+    identity = control(detail)["items"][0]["lora_identity"]
+    _, path = configure(client, detail)
+    source = next(
+        entry["generation_id"]
+        for entry in generate(client, path, rounds=1)
+        if entry["generation_id"]
+    )
+    swap_source(client, canonical(client, source), edge=200, colour="teal")
+    sweep(client)
+    settled = stored(client, identity)
+    assert settled is not None
+    assert max(stored_picture(client, identity).size) == 200
+
+    sweep(client)
+    after = stored(client, identity)
+    assert (after.storage_path, after.revision) == (settled.storage_path, settled.revision)
+
+
 def choose(client, settings, checkpoint_id):
     """Save the library-wide picture preference and return the settings it produced."""
 
@@ -380,23 +506,32 @@ def test_a_chosen_checkpoint_supplies_every_picture_and_clearing_it_returns(gall
     client, detail, _, _ = gallery_client
     identity = control(detail)["items"][0]["lora_identity"]
     settings, path = configure(client, detail)
-    ready = [entry for entry in generate(client, path) if entry["generation"]]
+    ready = [entry for entry in generate(client, path) if entry["generation_id"]]
     graded = [choice["checkpoint_id"] for choice in detail["model_selectors"][0]["choices"][:2]]
     assert [entry["checkpoint_id"] for entry in ready] == graded
     sweep(client)
-    assert stored(client, identity).derived_generation_id == ready[0]["generation"]["id"]
+    assert stored(client, identity).derived_generation_id == ready[0]["generation_id"]
 
     chosen = choose(client, settings, graded[1])
     assert chosen["thumbnail_checkpoint_id"] == graded[1]
     sweep(client)
-    assert stored(client, identity).derived_generation_id == ready[1]["generation"]["id"]
+    assert stored(client, identity).derived_generation_id == ready[1]["generation_id"]
     # Choosing a checkpoint re-derives the picture from an image that was already there: the reel
     # still holds exactly the same two images, one per qualifying checkpoint.
-    assert len([entry for entry in client.get(path).json()["entries"] if entry["generation"]]) == 2
+    assert (
+        len(
+            [
+                entry
+                for entry in client.get(path + "/status").json()["entries"]
+                if entry["generation_id"]
+            ]
+        )
+        == 2
+    )
 
     choose(client, chosen, None)
     sweep(client)
-    assert stored(client, identity).derived_generation_id == ready[0]["generation"]["id"]
+    assert stored(client, identity).derived_generation_id == ready[0]["generation_id"]
 
 
 def test_a_picture_whose_checkpoint_stopped_being_developed_falls_back(gallery_client):
@@ -412,11 +547,11 @@ def test_a_picture_whose_checkpoint_stopped_being_developed_falls_back(gallery_c
     client, detail, _, _ = gallery_client
     identity = control(detail)["items"][0]["lora_identity"]
     settings, path = configure(client, detail)
-    ready = [entry for entry in generate(client, path) if entry["generation"]]
+    ready = [entry for entry in generate(client, path) if entry["generation_id"]]
     graded = [choice["checkpoint_id"] for choice in detail["model_selectors"][0]["choices"][:2]]
     chosen = choose(client, settings, graded[1])
     sweep(client)
-    assert stored(client, identity).derived_generation_id == ready[1]["generation"]["id"]
+    assert stored(client, identity).derived_generation_id == ready[1]["generation_id"]
 
     narrowed = update(client, chosen, qualifying_checkpoint_ids=[graded[0]])
     assert narrowed.status_code == 200, narrowed.text
@@ -428,15 +563,15 @@ def test_a_picture_whose_checkpoint_stopped_being_developed_falls_back(gallery_c
         False,
     ]
     sweep(client)
-    assert stored(client, identity).derived_generation_id == ready[0]["generation"]["id"]
+    assert stored(client, identity).derived_generation_id == ready[0]["generation_id"]
 
     # Put the checkpoint back and the reel makes its image again, which the picture then follows.
     back = update(client, narrowed.json(), qualifying_checkpoint_ids=graded)
     assert back.status_code == 200, back.text
-    again = [entry for entry in generate(client, path, rounds=1) if entry["generation"]]
+    again = [entry for entry in generate(client, path, rounds=1) if entry["generation_id"]]
     sweep(client)
     assert stored(client, identity).derived_generation_id == next(
-        entry["generation"]["id"] for entry in again if entry["checkpoint_id"] == graded[1]
+        entry["generation_id"] for entry in again if entry["checkpoint_id"] == graded[1]
     )
 
 
@@ -446,23 +581,22 @@ def test_a_chosen_checkpoint_still_yields_to_a_favorite(gallery_client):
     client, detail, _, _ = gallery_client
     identity = control(detail)["items"][0]["lora_identity"]
     settings, path = configure(client, detail)
-    ready = [entry for entry in generate(client, path) if entry["generation"]]
+    ready = [entry for entry in generate(client, path) if entry["generation_id"]]
     choose(client, settings, ready[1]["checkpoint_id"])
     sweep(client)
-    assert stored(client, identity).derived_generation_id == ready[1]["generation"]["id"]
+    assert stored(client, identity).derived_generation_id == ready[1]["generation_id"]
 
-    favorite(client, path, ready[0]["generation"]["id"])
-    assert stored(client, identity).derived_generation_id == ready[0]["generation"]["id"]
+    favorite(client, ready[0]["generation_id"])
+    assert stored(client, identity).derived_generation_id == ready[0]["generation_id"]
 
     assert (
-        client.post(
-            path + "/actions",
+        client.delete(
+            f"/api/generations/{ready[0]['generation_id']}/favorite",
             headers={"X-CSRF-Token": csrf(client)},
-            json={"action": "unfavorite", "generation_ids": [ready[0]["generation"]["id"]]},
         ).status_code
-        == 200
+        == 204
     )
-    assert stored(client, identity).derived_generation_id == ready[1]["generation"]["id"]
+    assert stored(client, identity).derived_generation_id == ready[1]["generation_id"]
 
 
 def test_a_chosen_checkpoint_without_an_image_waits_for_it(gallery_client):
@@ -473,14 +607,14 @@ def test_a_chosen_checkpoint_without_an_image_waits_for_it(gallery_client):
     settings, path = configure(client, detail)
     choose(client, settings, detail["model_selectors"][0]["choices"][1]["checkpoint_id"])
 
-    first = [entry for entry in generate(client, path, rounds=1) if entry["generation"]]
+    first = [entry for entry in generate(client, path, rounds=1) if entry["generation_id"]]
     sweep(client)
     assert len(first) == 1
-    assert stored(client, identity).derived_generation_id == first[0]["generation"]["id"]
+    assert stored(client, identity).derived_generation_id == first[0]["generation_id"]
 
-    ready = [entry for entry in generate(client, path) if entry["generation"]]
+    ready = [entry for entry in generate(client, path) if entry["generation_id"]]
     sweep(client)
-    assert stored(client, identity).derived_generation_id == ready[1]["generation"]["id"]
+    assert stored(client, identity).derived_generation_id == ready[1]["generation_id"]
 
 
 def test_the_picture_choices_are_the_graded_checkpoints_in_rank_order(gallery_client):

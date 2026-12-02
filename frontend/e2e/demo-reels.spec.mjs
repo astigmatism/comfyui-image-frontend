@@ -1,19 +1,16 @@
 import { expect, test } from "@playwright/test";
 
 let originalSettings = null;
-let fixtureGenerationId = null;
 
 test.afterEach(async ({ page }) => {
   const session = await (await page.request.get("/api/auth/session")).json();
   const headers = { "X-CSRF-Token": session.csrf_token };
-  if (fixtureGenerationId) await page.request.delete(`/api/generations/${fixtureGenerationId}`, { headers });
   if (originalSettings) {
     const current = await (await page.request.get("/api/admin/demo-reels")).json();
     const data = Object.fromEntries(["paused", "rating_user_id", "thumbnail_checkpoint_id", "qualifying_checkpoint_ids", "slots", "recipes", "strengths"].map((key) => [key, originalSettings[key]]));
     await page.request.put("/api/admin/demo-reels", { headers, data: { ...data, revision: current.revision } });
   }
   originalSettings = null;
-  fixtureGenerationId = null;
 });
 
 async function signIn(page) {
@@ -41,13 +38,54 @@ async function openDemoReel(picker, card) {
   await picker.getByRole("button", { name: "Demo Reel", exact: true }).click();
 }
 
+
+// A reel is switched on for one LoRA at a time, and the collection it owns is its only address;
+// the index is the one place a browser learns both, so the tests read their target from there.
+async function enableFirstReel(page) {
+  const session = await (await page.request.get("/api/auth/session")).json();
+  let item = null;
+  for (const source of await (await page.request.get("/api/workflows")).json()) {
+    const detail = await (await page.request.get(`/api/workflows/${source.source_key}`)).json();
+    const control = detail.interface.inputs.find((entry) => entry.type === "lora_stack");
+    if (control?.items?.length) { item = control.items[0]; break; }
+  }
+  expect(item).toBeTruthy();
+  const identity = item.lora_identity;
+  const response = await page.request.put(`/api/admin/lora-library/krea2/demo-reel/${identity}`, {
+    headers: { "X-CSRF-Token": session.csrf_token },
+    data: { enabled: true },
+  });
+  expect(response.ok(), await response.text()).toBe(true);
+  const reel = (await (await page.request.get("/api/demo-reels")).json()).find((entry) => entry.lora_identity === identity);
+  expect(reel).toBeTruthy();
+  // The idle worker makes a reel of every LoRA in a family whose recipe is on, so a test that
+  // switches one off names the one it switched on rather than assuming it is the only reel.
+  return { ...reel, loraItemId: item.id, loraLabel: item.label };
+}
+
+// The LoRA manager only exists for a workflow that carries a LoRA stack, and which one that is is
+// the fake application's business rather than the test's.
+async function pickLoraWorkflow(page) {
+  let key = null;
+  for (const source of await (await page.request.get("/api/workflows")).json()) {
+    const detail = await (await page.request.get(`/api/workflows/${source.source_key}`)).json();
+    if (detail.interface.inputs.some((control) => control.type === "lora_stack")) { key = source.source_key; break; }
+  }
+  expect(key).toBeTruthy();
+  await page.locator("#workflow-source").click();
+  const sources = page.locator("#source-picker-dialog");
+  await sources.locator(`[data-source-workflow-choice][data-source-workflow-key="${key}"]`).click();
+  await sources.getByRole("button", { name: "Apply", exact: true }).click();
+  return key;
+}
+
 test("Demo Reel slots save independently, and caption browsing preserves the LoRA selection draft", async ({ page }, testInfo) => {
   // This journey configures the reel, supplies images, browses it, sizes it, and reloads to
   // prove the size is this browser's own.
   test.setTimeout(90_000);
   const errors = [];
   page.on("pageerror", (error) => errors.push(error.message));
-  const session = await signIn(page);
+  await signIn(page);
   originalSettings = await (await page.request.get("/api/admin/demo-reels")).json();
   const sources = await (await page.request.get("/api/workflows")).json();
   let detail;
@@ -100,187 +138,343 @@ test("Demo Reel slots save independently, and caption browsing preserves the LoR
   expect((await saved).ok()).toBe(true);
   await expect(editor).not.toBeVisible();
   await page.setViewportSize({ width: 1440, height: 1000 });
-  const card = picker.locator('[data-lora-id="a"]');
+    const card = picker.locator('[data-lora-id="a"]');
+  // Browsing a reel, sizing a LoRA card and closing a dialog are all meant to leave the shared
+  // settings alone, so they are compared with what was saved a moment ago.
+  const savedSlots = (await (await page.request.get("/api/admin/demo-reels")).json()).slots;
+  // A Demo Reel is switched on for one LoRA at a time, and the collection it owns is its only
+  // address; the index is where a browser learns both.
+  const reel = await enableFirstReel(page);
+  // A reel is a page rather than a dialog, so opening one closes the LoRA manager - and the LoRA
+  // the viewer had just ticked without applying has to survive the trip and come back.
   await openDemoReel(picker, card);
-  const reel = page.locator("#demo-reel-dialog");
-  await expect(reel).toBeVisible();
-  await expect(reel.getByRole("heading", { name: "Alpha · Demo Reel" })).toBeVisible();
-  // The first paint of the empty reel says so with a gallery empty state, not a table.
-  await expect(reel.getByText("No Demo Reel images yet.", { exact: false })).toBeVisible();
-  const refreshedWorkflow = page.waitForResponse((response) => new URL(response.url()).pathname === `/api/workflows/${detail.source_key}`);
-  await reel.getByRole("button", { name: "Edit Demo Reel", exact: true }).click();
-  expect((await refreshedWorkflow).ok()).toBe(true);
-  await expect(editor.locator("[data-demo-settings-status]")).toContainText("paused");
-  await editor.getByRole("button", { name: "Cancel", exact: true }).click();
-  await reel.getByRole("button", { name: "Close Demo Reel" }).click();
-  await expect(card.getByRole("button", { name: "Toggle Alpha", exact: true })).toHaveAttribute("aria-pressed", "true");
-
-  // Supply two retained images to exercise the real application photo viewer without a five-minute wall-clock delay.
-  const parameters = Object.fromEntries(detail.interface.inputs.map((control) => [control.id, control.type === "seed" ? null : control.default]));
-  parameters.prompt = "Demo Reel browser fixture";
-  const accepted = await page.request.post("/api/generations", { headers: { "X-CSRF-Token": session.csrf_token, "Idempotency-Key": crypto.randomUUID() }, data: { source_key: detail.source_key, revision: detail.revision, parameters } });
-  expect(accepted.ok()).toBe(true);
-  const first = await accepted.json();
-  fixtureGenerationId = first.id;
-  await expect.poll(async () => (await (await page.request.get(`/api/generations/${first.id}`)).json()).status).toBe("succeeded");
-  const completed = await (await page.request.get(`/api/generations/${first.id}`)).json();
-  const artifact = completed.artifacts.find((artifact) => artifact.canonical) || completed.artifacts[0];
-  const config = await (await page.request.get("/api/admin/demo-reels")).json();
-  const identity = detail.interface.inputs.find((control) => control.type === "lora_stack").items[0].lora_identity;
-  const firstImage = { ...first, status: "succeeded", cancel_allowed: false, checkpoint_label: "Model one", display_artifact: artifact, demo_reel: { can_manage: true }, recall_available: true };
-  const secondImage = { ...firstImage, id: crypto.randomUUID(), checkpoint_label: "Model two", display_artifact: { ...artifact, id: crypto.randomUUID() } };
-  await page.route(`**/api/demo-reels/krea2/${identity}?*`, async (route) => {
-    await route.fulfill({ json: { label: "Alpha", subject: "Alpha", entries: [{ id: "one", slot_id: config.slots[0].id, checkpoint_label: "Model one", state: "ready", generation: firstImage }, { id: "two", slot_id: config.slots[1].id, checkpoint_label: "Model two", state: "ready", generation: secondImage }], slots: config.slots, completed: 2, expected: 2, status: "complete", next_offset: null, can_manage: true, paused: true } });
-  });
-  // The two images stand in for a reel that has already produced a pair, so the
-  // reel's own action endpoint is served beside them.
-  await page.route(`**/api/demo-reels/krea2/${identity}/actions`, async (route) => {
-    const body = JSON.parse(route.request().postData() || "{}");
-    for (const generation of [firstImage, secondImage]) {
-      if ((body.generation_ids || []).includes(generation.id)) generation.is_favorite = body.action === "favorite";
-    }
-    await route.fulfill({ json: { ok: true } });
-  });
-  await openDemoReel(picker, card);
-  // The reel is the grouped gallery: one collapsible group per prompt slot, and each
-  // slot holds the gallery's own image cards with no caption underneath.
-  await expect(reel.locator(".demo-reel-slot-group")).toHaveCount(2);
-  const firstCard = reel.locator(`[data-gallery-card="generation"][data-generation-id="${first.id}"]`);
-  const secondCard = reel.locator(`[data-gallery-card="generation"][data-generation-id="${secondImage.id}"]`);
-  await expect(firstCard).toBeVisible();
-  await expect(firstCard.locator(".checkpoint-name")).toHaveText("Model one");
-  await expect(firstCard.locator(".card-media img")).toBeVisible();
-  expect(await firstCard.evaluate((card) => card.getBoundingClientRect().width)).toBeGreaterThanOrEqual(300);
-  // Every action belongs to the card and appears on hover, never as text below it.
-  await expect(firstCard.locator(".demo-reel-card-actions > *")).toHaveCount(9);
-  // The pointer rests outside the dialog: nothing is revealed until it comes back.
-  await page.mouse.move(4, 4);
-  await expect(firstCard.locator(".card-actions")).toHaveCSS("opacity", "0");
-  await firstCard.hover();
-  await expect(firstCard).toHaveClass(/card-controls-visible/);
-  await expect(firstCard.locator(".card-actions")).toHaveCSS("opacity", "1");
-  await expect(firstCard.getByRole("button", { name: "Regenerate this image" })).toBeVisible();
-  // The title area carries the one control browsing needs. Retrying failed images
-  // and pausing the background worker belong to the process that makes them.
-  await expect(reel.locator(".lm-header-actions [data-demo-action]")).toHaveCount(2);
-  await expect(reel.getByRole("button", { name: "Edit Demo Reel", exact: true })).toBeVisible();
-  await expect(reel.getByRole("button", { name: /Retry|background generation/ })).toHaveCount(0);
-  // Closing is drawn with the application's stroked glyph, the same treatment as the reel icon
-  // beside it, so the button carries no text and the glyph is exactly as large as its neighbours.
-  const closeSize = await reel.locator(".lm-header-actions .lm-close-button svg").evaluate((node) => [node.getBoundingClientRect().width, node.getBoundingClientRect().height]);
-  expect(closeSize).toEqual([18, 18]);
-  expect(await reel.locator(".lm-header-actions .lm-close-button").textContent()).toBe("");
-  expect(await picker.locator(".lm-close-button svg").evaluate((node) => node.querySelector("path")?.getAttribute("d"))).toBe("m6 6 12 12M18 6 6 18");
-  await reel.screenshot({ path: testInfo.outputPath("demo-reel-gallery-desktop.png"), animations: "disabled" });
-  await page.setViewportSize({ width: 390, height: 844 });
-  // The header gained a size control, so on a phone it wraps below the title instead of
-  // pushing the dialog wider than the screen.
-  expect(await reel.evaluate((dialog) => [dialog.scrollWidth <= dialog.clientWidth, dialog.querySelector(".demo-reel-header").scrollWidth <= dialog.querySelector(".demo-reel-header").clientWidth])).toEqual([true, true]);
-  await reel.screenshot({ path: testInfo.outputPath("demo-reel-gallery-mobile.png"), animations: "disabled" });
-  await page.setViewportSize({ width: 1440, height: 1000 });
-  // The dialog sizes its own cards, as a share of this browser's gallery card width: 100% is
-  // what the main viewport shows, and the wall reflows the moment the slider moves.
-  const scale = reel.getByRole("slider", { name: "Demo Reel thumbnail size" });
-  await expect(scale).toHaveValue("100");
-  await expect(reel.locator("[data-demo-reel-scale-value]")).toHaveText("100%");
-  const galleryCardWidth = () => firstCard.evaluate((card) => card.getBoundingClientRect().width);
-  const atDefault = await galleryCardWidth();
-  await scale.fill("150");
-  await expect(scale).toHaveAttribute("aria-valuetext", "150%");
-  await expect(reel.locator("[data-demo-reel-scale-value]")).toHaveText("150%");
-  await expect(reel).toHaveAttribute("style", /--demo-reel-card-scale: 1\.5/);
-  expect(await galleryCardWidth()).toBeGreaterThanOrEqual(atDefault * 1.4);
-  // The smallest step stops at the narrowest card the gallery itself draws, so a reel sized
-  // down inside a small gallery still shows a card the card design was built for.
-  await scale.fill("50");
-  expect(await galleryCardWidth()).toBeGreaterThanOrEqual(170);
-  // The keyboard drives it too, and the cards are still the same observed nodes.
-  await scale.press("ArrowRight");
-  await expect(reel.locator("[data-demo-reel-scale-value]")).toHaveText("55%");
-  await expect(firstCard.locator(".card-media img")).toBeVisible();
-  await scale.fill("100");
-  // Favoriting travels to the reel's own action endpoint, and the card keeps the state.
-  const favorited = page.waitForResponse((response) => response.url().endsWith("/actions") && response.request().method() === "POST");
-  await firstCard.getByRole("button", { name: "Add to Favorites" }).click();
-  expect((await favorited).ok()).toBe(true);
-  await expect(firstCard.getByRole("button", { name: "Remove from Favorites" })).toHaveAttribute("aria-pressed", "true");
-  // The image opens in the application's viewer and walks the reel with it.
-  await firstCard.locator(".card-media").click();
-  const viewer = page.locator("#photo-viewer");
-  await expect(viewer).toBeVisible();
-  await expect(viewer.locator(".photo-viewer-frame")).toHaveAttribute("data-photo-generation-id", first.id);
-  await viewer.getByRole("button", { name: "View older generation" }).click();
-  await expect(viewer.locator(".photo-viewer-frame")).toHaveAttribute("data-photo-generation-id", secondImage.id);
-  await viewer.getByRole("button", { name: "Close image viewer" }).click();
-  // A slot collapses like a prompt group, hiding its cards but not its header.
-  const firstGroup = reel.locator(".demo-reel-slot-group").first();
-  await firstGroup.getByRole("button", { name: /^Collapse / }).click();
-  await expect(firstCard).toBeHidden();
-  await firstGroup.getByRole("button", { name: /^Expand / }).click();
-  await expect(firstCard).toBeVisible();
-  await reel.getByRole("button", { name: "Close Demo Reel" }).click();
-  await expect(reel).toBeHidden();
-  // Reopening is the path that used to lose the dialog's thumbnail observers: the
-  // shell and its scroller survive the close, so the grid the next open draws has
-  // to be observed again or every card stays a blank frame.
-  await openDemoReel(picker, card);
-  await expect(firstCard).toBeVisible();
-  await expect.poll(() => firstCard.locator(".card-media img").getAttribute("data-thumbnail-state"), { timeout: 20_000 }).toBe("ready");
-  expect(await firstCard.locator(".card-media img").getAttribute("src")).toMatch(/^blob:/);
-  // Left sized up on purpose: the size belongs to this browser and to nobody else, so it has to
-  // come back when the page reloads and the reel has to open on it without the account asked.
-  await scale.fill("150");
-  await reel.getByRole("button", { name: "Close Demo Reel" }).click();
-  await picker.getByRole("button", { name: "Cancel", exact: true }).click();
-  expect((await (await page.request.get("/api/admin/demo-reels")).json()).slots).toEqual(config.slots);
-  expect(await page.evaluate(() => localStorage.getItem("cif.demo-reel-thumbnail-scale.v1"))).toBe("150");
-  await page.reload();
-  await expect(page.locator("#workflow-source")).toBeEnabled();
+  await expect(picker).toBeHidden();
+  await expect(page).toHaveURL(new RegExp(`#/c/${reel.collection_id}$`));
+  // The reel is the main gallery with the appliance's narration above it: a breadcrumb that says
+  // whose images these are, the status the idle worker reports, and the gallery's own empty state.
+  const bar = page.locator("#collection-bar");
+  await expect(bar.getByRole("link", { name: "Demo Reels" })).toHaveAttribute("href", "#/reels");
+  await expect(bar.locator('[aria-current="location"]')).toHaveText("Alpha");
+  // Nobody can put a card into someone else's collection, so the bar offers no way to try.
+  await expect(bar.getByRole("button", { name: "New collection" })).toHaveCount(0);
+  const strip = page.locator("#demo-reel-status");
+  // The settings dialog above left the appliance paused, and that is one switch for every reel -
+  // which is what the strip says, and what its button offers to put right.
+  await expect(strip.locator(".demo-reel-status-summary")).toHaveText("paused · 0 of 0 images");
+  await expect(page.getByRole("heading", { name: "No Demo Reel images yet." })).toBeVisible();
+  // The account that owns the appliance gets its switch, its retry, and the way to its settings;
+  // the revision the click quotes is the one this view read a moment ago.
+  await expect(strip.getByRole("button", { name: "Demo Reel settings" })).toBeVisible();
+  await strip.getByRole("button", { name: "Resume", exact: true }).click();
+  await expect(strip.locator(".demo-reel-status-summary")).toContainText("waiting");
+  await strip.getByRole("button", { name: "Pause", exact: true }).click();
+  await expect(strip.locator(".demo-reel-status-summary")).toContainText("paused");
+  await strip.getByRole("button", { name: "Resume", exact: true }).click();
+  // Home is the personal view the viewer walked in from, which for a reel is not a folder of the
+  // appliance's, and looking at a reel never makes it one of the viewer's own.
+  await bar.getByRole("link", { name: "Home" }).click();
+  await expect(page).toHaveURL(/#\/$/);
+  await expect(page.locator(`#gallery [data-collection-id="${reel.collection_id}"]`)).toHaveCount(0);
+  // Walking back into the LoRA manager finds the selection exactly as it was left: unsaved.
   await page.locator('[data-lora-open][data-lora-control-id="loras"]').click();
-  await openDemoReel(picker, card);
-  await expect(reel.getByRole("slider", { name: "Demo Reel thumbnail size" })).toHaveValue("150");
-  await expect(reel).toHaveAttribute("style", /--demo-reel-card-scale: 1\.5/);
-  await reel.getByRole("button", { name: "Close Demo Reel" }).click();
+  await expect(picker.getByRole("button", { name: "Toggle Alpha", exact: true })).toHaveAttribute("aria-pressed", "true");
+  // The dialog is a browsing surface: it fills the screen it was given, and its own size control
+  // still multiplies the cards from there - the reel's separate slider went with the reel dialog.
+  const box = await page.locator("#lora-manager-dialog").boundingBox();
+  const viewport = page.viewportSize();
+  expect(box.width / viewport.width).toBeCloseTo(0.9, 2);
+  expect(box.height / viewport.height).toBeCloseTo(0.9, 2);
+  // and its own size control still multiplies the cards from there, the one dial every LoRA card
+  // in the appliance shares.
+  const scale = picker.getByRole("slider", { name: "LoRA thumbnail size" });
+  const cardSize = () => picker.locator(".lm-dialog-frame").evaluate((node) => node.style.getPropertyValue("--lm-card-size"));
+  await expect(scale).toHaveValue("100");
+  expect(await cardSize()).toBe("260px");
+  await scale.fill("150");
+  await expect(picker.locator("[data-lora-thumbnail-scale-value]")).toHaveText("150%");
+  expect(await cardSize()).toBe("390px");
+  await scale.fill("100");
+  await page.screenshot({ path: testInfo.outputPath("demo-reel-lora-manager-desktop.png"), animations: "disabled" });
   await picker.getByRole("button", { name: "Cancel", exact: true }).click();
-  // A chosen size that outlives the test would silently resize every later reel in this file.
-  await page.evaluate(() => localStorage.removeItem("cif.demo-reel-thumbnail-scale.v1"));
+  expect((await (await page.request.get("/api/admin/demo-reels")).json()).slots).toEqual(savedSlots);
   expect(errors).toEqual([]);
 });
 
-test("a LoRA that has left the Demo Reel says it is off instead of waiting for images", async ({ page }) => {
+// The reel views answer two questions - which collections are reels, and what the appliance is
+// making in one of them - and serve its images through the gallery's own paged read. Faking the
+// appliance here is what makes a reel that has produced a blocked, an overdue and a finished
+// image at once a page load rather than an idle period of five minutes per image.
+const svgImage = '<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512"><path fill="#225674" d="M0 0h512v512H0z"/><circle cx="256" cy="256" r="120" fill="#4a95a0"/></svg>';
+const reelIdentity = "lr1_reel";
+const reelCollection = "reel-collection";
+
+async function reelApi(page, options = {}) {
+  const generation = (id, checkpoint, extra = {}) => ({
+    id,
+    collection_id: reelCollection,
+    status: "succeeded",
+    is_favorite: false,
+    recall_available: true,
+    workflow_display_name: "Moody",
+    checkpoint_label: checkpoint,
+    checkpoint_id: checkpoint.toLowerCase(),
+    prompt: "a studio portrait of Alpha",
+    accepted_at: new Date(Date.UTC(2026, 8, 24, 12, 0, id.endsWith("1") ? 1 : 0)).toISOString(),
+    expected_width: 1024,
+    expected_height: 768,
+    image_count: 1,
+    artifact_count: 1,
+    final_artifact_count: 1,
+    display_artifact: { id: `${id}-artifact`, kind: "image", thumbnail_url: `/api/artifacts/${id}-artifact/thumbnail`, content_url: `/api/artifacts/${id}-artifact/content` },
+    ...extra,
+  });
+  const fixture = {
+    role: "admin",
+    reels: [{
+      library_key: "krea2", library_label: "Krea 2", lora_identity: reelIdentity, label: "Alpha", subject: "alpha",
+      collection_id: reelCollection, image_count: 2, image_url: null, can_manage: true,
+    }],
+    status: {
+      slots: [{ id: "s1", title: "Portrait", prompt: "{subject} portrait", resolutions: [] }, { id: "s2", title: "", prompt: "{subject} beside a lake", resolutions: [] }],
+      entries: [
+        { slot_id: "s1", checkpoint_id: "flux", checkpoint_label: "Flux Dev", state: "ready", error: null, generation_id: "reel-0" },
+        { slot_id: "s2", checkpoint_id: "realvis", checkpoint_label: "Realvis", state: "blocked", error: "The workflow has no checkpoint input", generation_id: null },
+      ],
+      status: "generating", completed: 1, expected: 2, paused: false, revision: 3, demo_reel_enabled: true,
+      can_manage: true, rating_username: "admin", message: null,
+    },
+    images: [generation("reel-0", "Flux Dev"), generation("reel-1", "Realvis")],
+    personal: [generation("own-0", "Flux Dev", { collection_id: null })],
+    hits: { status: 0, actions: [], previews: [], transfers: [], favorites: [] },
+    ...options,
+  };
+  await page.route("**/api/**", async (route) => {
+    const request = route.request();
+    const path = new URL(request.url()).pathname;
+    const query = new URL(request.url()).searchParams;
+    if (path.endsWith("/thumbnail") || path.endsWith("/content")) return route.fulfill({ contentType: "image/svg+xml", body: svgImage });
+    const statusPath = `/api/demo-reels/krea2/${reelIdentity}`;
+    let result = {};
+    if (path === "/api/auth/session") result = { authenticated: true, csrf_token: "fixture", user: { id: "viewer", username: "viewer", role: fixture.role, must_change_password: false } };
+    else if (path === "/api/demo-reels") result = fixture.reels;
+    else if (path === `${statusPath}/status`) { fixture.hits.status += 1; result = fixture.status; }
+    else if (path === `${statusPath}/actions`) { fixture.hits.actions.push(request.postDataJSON()); result = { generation_ids: [] }; }
+    else if (path === `${statusPath}/prompt-rerun/preview`) { fixture.hits.previews.push(request.postDataJSON()); result = { generation_count: 1, prompt_count: 1, unique_prompt_count: 1, duplicate_count: 0, skipped_count: 0 }; }
+    else if (path === "/api/gallery/prompt-rerun/preview") { fixture.hits.previews.push(request.postDataJSON()); result = { generation_count: 1, prompt_count: 1, unique_prompt_count: 1, duplicate_count: 0, skipped_count: 0 }; }
+    else if (path === "/api/gallery/favorite") { fixture.hits.favorites.push(request.postDataJSON()); result = {}; }
+    else if (path === "/api/gallery/transfer") { fixture.hits.transfers.push(request.postDataJSON()); result = { operation: "copy", generation_ids: ["reel-0"], collection_ids: ["own"] }; }
+    else if (path === "/api/collections") result = [{ id: "own", name: "My folder", parent_id: null, generation_count: 1, previews: [] }];
+    else if (path === "/api/generations") {
+      const collection = query.get("collection_id");
+      result = { items: collection === reelCollection ? fixture.images : fixture.personal, next_cursor: null };
+    } else if (path === `${statusPath}/recall` || /^\/api\/generations\/[^/]+\/recall$/.test(path)) result = { parameters: {}, source_key: "moody", revision: {} };
+    else if (/^\/api\/generations\/[^/]+$/.test(path)) {
+      const id = path.split("/").at(-1);
+      result = [...fixture.images, ...fixture.personal].find((item) => item.id === id) || fixture.images[0];
+    } else if (path === "/api/preferences") result = { settings_initialized: true, settings: {}, revision: 1, gallery_scale: 40, checkpoint_tiers: {} };
+    else if (path === "/api/auto-generation") result = { enabled: false, status: "disabled", revision: 1 };
+    else if (path === "/api/generation-activity") result = { remaining_count: 0, collections: [], run: null };
+    else if (path === "/api/gallery/prompt-rerun") result = [];
+    else if (["/api/services", "/api/runs", "/api/prompt-generations", "/api/generation-preparations", "/api/comfyui-instances/defaults"].includes(path)) result = [];
+    // Prompt Re-run asks whether a source could take the prompts at all, so the reel needs one.
+    else if (path === "/api/workflows" || path.startsWith("/api/workflows/")) result = [{
+      source_key: "moody", display_name: "Moody", output_kind: "image", available: true,
+      revision: { publication_id: "p", workflow_sha256: "w", api_sha256: "a", manifest_sha256: "m" },
+      interface: { inputs: [] },
+    }];
+    else if (path === "/api/comfyui-instances") result = { instances: [], default_instance_id: null };
+    else if (path === "/api/workflow") result = { source_key: null, revision: {}, interface: { inputs: [] } };
+    else if (path === "/api/events") return route.fulfill({ contentType: "text/event-stream", body: ": fixture\n\n" });
+    return route.fulfill({ json: result });
+  });
+  return fixture;
+}
+
+const cardOf = (page, id) => page.locator(`#gallery [data-gallery-card="generation"][data-generation-id="${id}"]`);
+
+// The gallery reveals a card's controls only under a pointer that has been still for a moment,
+// and scrolling throws that intent away - so arriving at a control means scrolling there,
+// settling, nudging the pointer to re-arm the dwell, and waiting for the row to really appear.
+async function revealCard(page, card) {
+  await card.scrollIntoViewIfNeeded();
+  await card.hover();
+  const box = await card.boundingBox();
+  await page.mouse.move(box.x + box.width / 2 + 3, box.y + box.height / 2);
+  await expect(card.locator(".card-actions")).toHaveCSS("opacity", "1");
+}
+
+test("a Demo Reel is browsed in the main gallery, and a shared image offers only what a viewer may do with it", async ({ page }, testInfo) => {
+  test.setTimeout(90_000);
+  const errors = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  const fixture = await reelApi(page);
+  await page.goto("/");
+  await expect(page.locator("#gallery")).toBeVisible();
+  // The way in sits beside the account menu, and only exists once there is a reel to open.
+  const entry = page.getByRole("button", { name: "Demo Reels", exact: true });
+  await expect(entry).toBeVisible();
+  await entry.click();
+  await expect(page).toHaveURL(/#\/reels$/);
+  const bar = page.locator("#collection-bar");
+  await expect(bar.locator('[aria-current="location"]')).toHaveText("Demo Reels");
+  const tile = page.locator(`.demo-reel-tile-open[data-collection-id="${reelCollection}"]`);
+  await expect(tile).toBeVisible();
+  await expect(tile.locator(".demo-reel-tile-name")).toHaveText("Alpha");
+  await expect(tile.locator(".demo-reel-tile-subject")).toHaveText("alpha");
+  await expect(tile.locator(".demo-reel-tile-count")).toHaveText("2 images");
+  // A LoRA whose reel has no picture yet keeps a letter rather than a broken thumbnail.
+  await expect(tile.locator(".demo-reel-tile-letter")).toHaveText("A");
+  // The index is a wall of tiles rather than a paged feed, so the feed's own sentinel is out of it.
+  await expect(page.locator("#gallery-sentinel")).toBeHidden();
+  await page.screenshot({ path: testInfo.outputPath("demo-reel-index-desktop.png"), animations: "disabled" });
+  await tile.click();
+  await expect(page).toHaveURL(new RegExp(`#/c/${reelCollection}$`));
+  // The images are the gallery's own cards, read through the gallery's own paged endpoint.
+  const first = cardOf(page, "reel-0");
+  await expect(first.locator(".card-media img")).toHaveAttribute("data-thumbnail-state", "ready");
+  await expect(first.locator(".checkpoint-name")).toHaveText("Flux Dev");
+  // ...with the reel's action row, and the administrator's two extra buttons on it.
+  await revealCard(page, first);
+  await expect(first.locator(".card-actions.demo-reel-card-actions > *")).toHaveCount(8);
+  await expect(first.getByRole("button", { name: "Regenerate this image" })).toBeVisible();
+  // Above them, what the appliance is doing and what it still owes, slot by slot.
+  const strip = page.locator("#demo-reel-status");
+  await expect(strip.locator(".demo-reel-status-summary")).toHaveText("generating · 1 of 2 images");
+  // A slot with no title of its own is still the second prompt; an entry that stopped carries its
+  // reason where the whole of it can be read.
+  await expect(strip.locator(".demo-reel-status-entries li")).toHaveText([
+    "Prompt 2 · Realvis — blocked",
+  ]);
+  await expect(strip.locator(".demo-reel-status-entries li")).toHaveAttribute("title", "The workflow has no checkpoint input");
+  await page.screenshot({ path: testInfo.outputPath("demo-reel-gallery-desktop.png"), animations: "disabled" });
+  // Nothing pushes into ComfyUI, moves or deletes what every account is reading; favouriting,
+  // downloading and copying into one's own folders stay.
+  await revealCard(page, first);
+  await first.locator(".card-select-button").click();
+  const toolbar = page.locator("#gallery-selection-toolbar");
+  await expect(toolbar).toBeVisible();
+  await expect(toolbar.locator('[data-bulk-action="push-comfyui"]')).toBeHidden();
+  await expect(toolbar.locator('[data-bulk-action="delete"]')).toBeHidden();
+  await expect(toolbar.locator('[data-bulk-action="favorite"]')).toBeVisible();
+  await expect(toolbar.locator('[data-bulk-action="download"]')).toBeVisible();
+  await expect(toolbar.locator('[data-bulk-action="transfer"]')).toHaveAttribute("aria-label", "Copy…");
+  await toolbar.locator('[data-bulk-action="transfer"]').click();
+  const transfer = page.locator("#gallery-transfer-dialog");
+  await expect(transfer.getByRole("button", { name: "Copy here" })).toBeVisible();
+  await expect(transfer.getByRole("button", { name: "Move here" })).toHaveCount(0);
+  await transfer.getByRole("button", { name: "Cancel", exact: true }).click();
+  // Reading a reel's prompts goes through the reel; queueing the new images is the viewer's own.
+  await toolbar.locator('[data-bulk-action="rerun"]').click();
+  await expect(page.locator("#gallery-rerun-dialog")).toContainText("1 prompt from 1 generation");
+  expect(fixture.hits.previews.at(-1)).toEqual({ generation_ids: ["reel-0"], collection_ids: [] });
+  await page.locator("#gallery-rerun-dialog").getByRole("button", { name: "Cancel", exact: true }).click();
+  await toolbar.locator('[data-bulk-action="clear"]').click();
+  // The strip is a poll, not a subscription: it runs for exactly as long as the reel is the view
+  // on screen, and stops when another view replaces it.
+  const polls = fixture.hits.status;
+  expect(polls).toBeGreaterThanOrEqual(1);
+  await page.evaluate(() => { window.location.hash = "#/"; });
+  await expect(strip).toBeHidden();
+  const pollsAfter = fixture.hits.status;
+  await page.waitForTimeout(6_000);
+  expect(fixture.hits.status).toBe(pollsAfter);
+  // The personal gallery is exactly where it was, and the reel never joined it.
+  await expect(page.locator("#gallery")).toContainText("My folder");
+  await expect(page.locator(`#gallery [data-collection-id="${reelCollection}"]`)).toHaveCount(0);
+  // On a phone the strip is one band above the grid rather than a panel that eats the screen.
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.evaluate((id) => { window.location.hash = `#/c/${id}`; }, reelCollection);
+  await expect(cardOf(page, "reel-0")).toBeVisible();
+  const viewport = await page.locator("#gallery-viewport").boundingBox();
+  const stripBox = await strip.boundingBox();
+  expect(stripBox.width).toBeLessThanOrEqual(viewport.width + 1);
+  await page.screenshot({ path: testInfo.outputPath("demo-reel-gallery-mobile.png"), animations: "disabled" });
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  // The appliance owner gets its switch and its retry, quoted by the revision this view read.
+  await expect(strip.getByRole("button", { name: "Pause", exact: true })).toBeVisible();
+  await strip.getByRole("button", { name: "Pause", exact: true }).click();
+  expect(fixture.hits.actions.at(-1)).toEqual({ action: "pause", generation_ids: [], revision: 3 });
+  await strip.getByRole("button", { name: "Retry", exact: true }).click();
+  expect(fixture.hits.actions.at(-1)).toEqual({ action: "retry", generation_ids: [], revision: 3 });
+  // Retiring an image every account is looking at is asked for twice, because it takes the
+  // picture away from everyone rather than from this viewer's history.
+  await revealCard(page, cardOf(page, "reel-0"));
+  page.once("dialog", (dialog) => dialog.accept());
+  await cardOf(page, "reel-0").getByRole("button", { name: "Delete generation" }).click();
+  await expect.poll(() => fixture.hits.actions.at(-1)?.action).toBe("delete");
+  // Everyone else reads the reel: no switch above the images but one sentence saying where they
+  // come from, and none of the administrator's buttons on the cards themselves.
+  fixture.role = "user";
+  fixture.reels = [{ ...fixture.reels[0], can_manage: false }];
+  fixture.status = { ...fixture.status, status: "waiting", can_manage: false };
+  await page.reload();
+  await expect(cardOf(page, "reel-0")).toBeVisible();
+  await expect(strip.getByRole("button", { name: /Pause|Resume|Retry/ })).toHaveCount(0);
+  await expect(strip.locator(".demo-reel-status-note")).toHaveText("These images are made by the appliance while the machine is idle.");
+  await revealCard(page, cardOf(page, "reel-0"));
+  await expect(cardOf(page, "reel-0").locator(".demo-reel-card-actions > *")).toHaveCount(6);
+  await expect(cardOf(page, "reel-0").getByRole("button", { name: "Delete generation" })).toHaveCount(0);
+  // A LoRA that has left the Demo Reel says it is off above an empty grid rather than waiting for
+  // images that are never going to be made.
+  fixture.images = [];
+  fixture.status = { ...fixture.status, status: "off", demo_reel_enabled: false, completed: 0, expected: 0, entries: [] };
+  await page.evaluate((id) => { window.location.hash = `#/c/${id}`; }, "own");
+  await page.evaluate((id) => { window.location.hash = `#/c/${id}`; }, reelCollection);
+  await expect(page.getByRole("heading", { name: "Demo Reel is off for this LoRA." })).toBeVisible();
+  // And the breadcrumb leads back out the way it came.
+  await page.getByRole("link", { name: "Demo Reels" }).click();
+  await expect(page).toHaveURL(/#\/reels$/);
+  // With nothing left to open, the top bar stops offering it and the route says what is missing.
+  fixture.reels = [];
+  await page.reload();
+  await expect(page.getByRole("button", { name: "Demo Reels", exact: true })).toBeHidden();
+  await page.evaluate(() => { window.location.hash = "#/reels"; });
+  await expect(page.getByRole("heading", { name: "No Demo Reels yet" })).toBeVisible();
+  expect(errors).toEqual([]);
+});
+
+
+// A reel is the appliance's collection, and it is a browseable one only while its LoRA is on the
+// reel: switching it off retires the images for everyone, and the views that named it go too.
+test("a LoRA that leaves the Demo Reel takes its tile and its narration with it", async ({ page }) => {
   const session = await signIn(page);
-  let control;
-  for (const source of await (await page.request.get("/api/workflows")).json()) {
-    const detail = await (await page.request.get(`/api/workflows/${source.source_key}`)).json();
-    control = detail.interface.inputs.find((entry) => entry.type === "lora_stack");
-    if (control) {
-      await page.locator("#workflow-source").click();
-      const sources = page.locator("#source-picker-dialog");
-      await sources.locator(`[data-source-workflow-choice][data-source-workflow-key="${source.source_key}"]`).click();
-      await sources.getByRole("button", { name: "Apply", exact: true }).click();
-      break;
-    }
-  }
-  expect(control).toBeTruthy();
-  const identity = control.items[0].lora_identity;
+  const reel = await enableFirstReel(page);
+  const tile = page.locator(`.demo-reel-tile-open[data-collection-id="${reel.collection_id}"]`);
   try {
+    await page.goto("/");
+    const entry = page.getByRole("button", { name: "Demo Reels", exact: true });
+    await expect(entry).toBeVisible();
+    await entry.click();
+    await expect(tile).toBeVisible();
+    // Switching a LoRA off is an action on the LoRA, taken where the LoRAs are.
+    await pickLoraWorkflow(page);
     await page.locator('[data-lora-open][data-lora-control-id="loras"]').click();
     const picker = page.locator("#lora-manager-dialog");
-    const card = picker.locator('[data-lora-id="a"]');
+    const card = picker.locator(`[data-lora-id="${reel.loraItemId}"]`);
     page.once("dialog", (dialog) => dialog.accept());
     await card.getByRole("button", { name: /^Actions for / }).click();
     await picker.getByRole("button", { name: "Disable Demo Reel", exact: true }).click();
     await card.getByRole("button", { name: /^Actions for / }).click();
     await expect(picker.getByRole("button", { name: "Enable Demo Reel", exact: true })).toBeVisible();
-
-    await openDemoReel(picker, card);
-    const reel = page.locator("#demo-reel-dialog");
-    await expect(reel.getByRole("heading", { name: "Alpha · Demo Reel" })).toBeVisible();
-    await expect(reel.locator("[data-demo-reel-notice]")).toContainText("Demo Reel is off for this LoRA.");
-    await expect(reel.getByText("Its images were removed.", { exact: false })).toBeVisible();
-    await expect(reel.getByText("No Demo Reel images yet.", { exact: false })).toHaveCount(0);
+    await picker.getByRole("button", { name: "Cancel", exact: true }).click();
+    // The index is read again with the next page load, and this LoRA is not in it: its images
+    // went with the reel, and so did the tile that invited everyone to look at them.
+    await page.goto("about:blank");
+    await page.goto("/");
+    await expect(tile).toHaveCount(0);
+    await page.evaluate(() => { window.location.hash = "#/reels"; });
+    await expect(page.locator(".demo-reel-index-heading")).toBeVisible();
+    await expect(tile).toHaveCount(0);
+    // Its collection is an ordinary, empty one now: the reel's narration went with the reel.
+    await page.evaluate((id) => { window.location.hash = `#/c/${id}`; }, reel.collection_id);
+    await expect(page.locator("#demo-reel-status")).toBeHidden();
+    await expect(page.getByRole("heading", { name: "No Demo Reel images yet." })).toHaveCount(0);
+    await expect(page.locator("#collection-bar").getByRole("link", { name: "Demo Reels" })).toHaveCount(0);
+    await expect(page.locator("#collection-bar").getByRole("button", { name: "New collection" })).toBeVisible();
   } finally {
-    await page.request.put(`/api/admin/lora-library/krea2/demo-reel/${identity}`, { headers: { "X-CSRF-Token": session.csrf_token }, data: { enabled: true }, timeout: 8000, failOnStatusCode: false }).catch(() => {});
+    await page.request.put(`/api/admin/lora-library/krea2/demo-reel/${reel.lora_identity}`, {
+      headers: { "X-CSRF-Token": session.csrf_token }, data: { enabled: true }, timeout: 8000, failOnStatusCode: false,
+    }).catch(() => {});
   }
 });
 

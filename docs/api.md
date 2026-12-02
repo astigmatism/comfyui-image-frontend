@@ -160,7 +160,7 @@ Image metadata is separate from the public workflow interface and generation par
 }
 ```
 
-Nothing is uploaded. A LoRA's image is derived from that LoRA's [Demo Reel](demo-reel.md): the earliest favorited image of the reel's first prompt slot; otherwise that slot's image of the checkpoint named by `thumbnail_checkpoint_id` in `PUT /api/admin/demo-reels`; and when that checkpoint has no image in the slot, or none was named, the slot's first image. A checkpoint the settings do not develop has no image to be derived, so naming one is kept and simply stops matching. `services/lora_thumbnails.py` is the only writer of `lora_library_images`; the Demo Reel idle loop reconciles every LoRA, and favoriting inside a reel refreshes that LoRA immediately. An item stays `image_url: null` until its reel's first slot holds an image, and its `version` is an opaque token that changes exactly when the image does, so a replaced picture reaches already open browsers without a reload hint. Content URLs require authentication and use a versioned private cache policy. Images belong to the LoRA's shared identity (a hash of its private model file), so every workflow that lists the LoRA shows the same image. Republishing never hides an image; only a verified LoRA removal does.
+Nothing is uploaded. A LoRA's image is derived from that LoRA's [Demo Reel](demo-reel.md): the earliest favorited image of the reel's first prompt slot; otherwise that slot's image of the checkpoint named by `thumbnail_checkpoint_id` in `PUT /api/admin/demo-reels`; and when that checkpoint has no image in the slot, or none was named, the slot's first image. Whichever image that is, its picture is encoded from that image's full-resolution file at up to `CIF_LORA_PICTURE_MAX_EDGE` long edge, never from that image's own gallery thumbnail, which would compress the same pixels twice; raising the cap re-derives the pictures lazily on the sweeps that follow and changes no original. A checkpoint the settings do not develop has no image to be derived, so naming one is kept and simply stops matching. `services/lora_thumbnails.py` is the only writer of `lora_library_images`; the Demo Reel idle loop reconciles every LoRA, and favoriting inside a reel refreshes that LoRA immediately. An item stays `image_url: null` until its reel's first slot holds an image, and its `version` is an opaque token that changes exactly when the image does, so a replaced picture reaches already open browsers without a reload hint. Content URLs require authentication and use a versioned private cache policy. Images belong to the LoRA's shared identity (a hash of its private model file), so every workflow that lists the LoRA shows the same image. Republishing never hides an image; only a verified LoRA removal does.
 
 The `instance_id` on a workflow summary identifies its authoritative catalog and execution service: the image assignment for `/api/workflows`, the prompt assignment for `/api/workflows?output_kind=text`. Other copies appear only in safe `replicas` metadata. Old source keys may resolve to the authoritative profile by logical identity; controls and submitted revisions are checked against that profile.
 
@@ -530,7 +530,9 @@ repeated `excluded_checkpoint_ranks` query parameters, for example
 `excluded_checkpoint_ranks=C&excluded_checkpoint_ranks=D&excluded_checkpoint_ranks=F`.
 The same field is an array in prompt-group lookup bodies and selection scopes. Only A, B, C, D,
 and F are accepted; omission or an empty list excludes nothing, and all five excludes every image.
-Ranks use the current owner's saved checkpoint tiers. Unassigned checkpoints and missing identities
+Ranks use the saved checkpoint tiers of the account looking at the view, which is not necessarily
+the account that owns the images: a [Demo Reel](#lora-demo-reels) read this way is filtered by the
+viewer's own grades and their own favorites. Unassigned checkpoints and missing identities
 are C. Rank and Favorites predicates intersect before pagination; all filtered views omit folders.
 Prompt groups retain their original boundaries and comparisons while reporting matching counts
 and returning matching members. Group selection's 500-card limit applies to matching members.
@@ -638,8 +640,8 @@ database session is released before assembly begins, so a large archive does not
 
 | Method | Route | Purpose |
 |---|---|---|
-| `GET` | `/api/generations?limit=40&cursor=...&collection_id=` | Newest-first owner page; collection parameter scopes to unfiled or one collection |
-| `GET` | `/api/generations/{id}` | Complete owner-scoped generation/result detail |
+| `GET` | `/api/generations?limit=40&cursor=...&collection_id=` | Newest-first page of the viewer's own images, or of one collection's; the parameter also names a [Demo Reel's](#lora-demo-reels) collection, whose images the viewer reads but does not own |
+| `GET` | `/api/generations/{id}` | Complete detail of an image the viewer owns or may read in a Demo Reel |
 | `GET` | `/api/generations/{id}/recall` | Exact current-publication recall payload |
 | `POST` | `/api/generations/{id}/cancel` | Request running cancellation, or cancel and delete a queued item (`204`) |
 | `POST` | `/api/generations/{id}/move` | Move to an owned collection; null unfiles to root |
@@ -795,8 +797,8 @@ Recall returns `available`, an unavailable reason when relevant, and—when exac
 | `POST` | `/api/uploads/reference-images/from-artifact/{artifact_id}` | Copy an authorized retained gallery image into an owner-scoped reference asset |
 | `POST` | `/api/uploads/masks` | Decode/store owner-scoped mask |
 | `GET` | `/api/uploads/{upload_id}/content` | Authorized source preview/original |
-| `GET` | `/api/artifacts/{artifact_id}/content` | Authorized retained output |
-| `GET` | `/api/artifacts/{artifact_id}/thumbnail` | Authorized WebP derivative |
+| `GET` | `/api/artifacts/{artifact_id}/content` | Authorized retained output, a Demo Reel image included |
+| `GET` | `/api/artifacts/{artifact_id}/thumbnail` | Authorized WebP derivative, under the same rule |
 | `POST` | `/api/artifacts/{artifact_id}/push-to-comfyui` | Copy an owned image into an image service's input folder |
 
 Upload multipart field name is `file`. Uploads return opaque ID, kind, dimensions, SHA-256, MIME type, and `preview_url`. Published interface v1 currently has no public upload input type; these routes remain for historical records and unrelated application behavior.
@@ -1161,20 +1163,31 @@ Each mutation returns the updated grouping snapshot. Stale revisions return HTTP
 ## LoRA Demo Reels
 
 [Demo Reel behavior and setup](demo-reel.md) describe shared slots, idle execution,
-replacement, and access. Ordinary collection/generation routes remain owner-scoped.
+replacement, and access. A reel's images are ordinary generations in a collection the reel
+owns, and that collection is the whole of how they are read: the personal gallery routes
+accept its `collection_id` and answer with the reel's images. What is left here is the
+configuration an administrator owns, the two reads that make a reel reachable, and the acts
+only the reel can perform.
 
 | Method | Route | Purpose |
 |---|---|---|
 | `GET`, `PUT` | `/api/admin/demo-reels` | Administrator configuration: slots, recipes, the grading account, the checkpoints the reel develops (`qualifying_checkpoint_ids`; `null` is automatic, which is every checkpoint the grading account ranks A or B), and the library-wide checkpoint that supplies LoRA pictures (`thumbnail_checkpoint_id`). GET offers the graded checkpoints as `thumbnail_checkpoint_choices` in the grading account's order, each with the family publishing it, its tier, its image count, whether it is being developed, and why a developed one may still produce nothing. PUT replaces the whole document, refuses a checkpoint outside the grades with `demo_reel_checkpoints_invalid`, and requires CSRF and `revision` |
 | `PUT` | `/api/admin/lora-library/{library}/demo-reel/{identity}` | Administrator takes one LoRA out of the reel, deleting what it produced, or returns it; requires CSRF |
 | `POST` | `/api/activity` | Authenticated CSRF-protected user interaction signal; returns 204 |
-| `GET` | `/api/demo-reels/{library}/{identity}` | Shared LoRA gallery, slots, counts, states, and image summaries; `offset` and `limit` (1–60) paginate entries |
-| `GET` | `/api/demo-reels/{library}/{identity}/generations/{id}` | Current shared image details |
-| `GET` | `/api/demo-reels/{library}/{identity}/generations/{id}/recall` | Recall shared image parameters |
-| `GET` | `/api/demo-reels/{library}/{identity}/artifacts/{id}/{content\|thumbnail}` | Revalidate membership and serve a retained image |
-| `POST` | `/api/demo-reels/{library}/{identity}/actions` | Favorite/unfavorite, copy/move, delete/regenerate, retry, pause/resume |
-| `POST` | `/api/demo-reels/{library}/{identity}/download` | ZIP of explicitly selected reel generation IDs |
+| `GET` | `/api/demo-reels` | Every LoRA currently developing a reel: its names, its shared picture, `image_count`, `can_manage`, and the `collection_id` its images are read through |
+| `GET` | `/api/demo-reels/{library}/{identity}/status` | What the reel is producing: the slot-by-checkpoint entries with each one's state, error, and image, the same `slots` the settings hold, progress counts, a one-word status, and the `revision` pause and resume require |
+| `POST` | `/api/demo-reels/{library}/{identity}/actions` | Administrator's acts on the reel itself — `delete`/`regenerate` an image, `retry` failed entries, `pause`/`resume` with `revision`; a non-administrator gets 403 |
 | `POST` | `/api/demo-reels/{library}/{identity}/prompt-rerun/preview` | Preview retained prompts before a personal re-run |
+
+Reading a reel is the gallery: `GET /api/generations?collection_id=…`, the detail, recall,
+artifact content and thumbnail routes, `GET /api/gallery/items`, `/api/gallery/checkpoints`,
+the prompt-group routes, and `POST /api/gallery/download` all accept the reel's collection and
+its images. The rows stay the system account's, so the reads that answer *about the viewer* —
+`is_favorite`, the favorites filter, and the hidden checkpoint ranks — stay the viewer's own.
+Writes are allowed where the result is the viewer's own: favoriting, downloading, and copying
+into one of their collections. Moving or deleting a reel image is not offered, because it would
+move or delete what everybody is looking at; an administrator does that to the reel itself with
+the `actions` route, which retires the entry and asks for a replacement.
 
 Configuration contains ordered `slots` (`id`, optional `title`, `prompt`, optional
 per-family `resolutions`), family-keyed `recipes` (`source_key`, `parameters`,
@@ -1182,14 +1195,17 @@ per-family `resolutions`), family-keyed `recipes` (`source_key`, `parameters`,
 Replies include the configuration revision, workflow choices, and progress counts.
 Concurrent configuration edits return 409 and require explicit reload/review.
 
-Actions accept `action`, explicit `generation_ids`, and optional destination
-`collection_id`. Copy/move require a UUID `key` for an actor-scoped durable receipt;
-reusing a key with different inputs returns 409. Only administrators can remove or
-regenerate shared images, retry failures, or pause/resume. Pause/resume require the
-current `revision`. Favorites and copies belong to the acting user.
+Actions on the reel itself take `action`, explicit `generation_ids`, and the `revision` a status
+read returned, and only an administrator may call them: `delete` and `regenerate` retire the named
+image and leave that entry asking the idle loop for another, `retry` offers the blocked and failed
+entries to the next idle period, and `pause`/`resume` — one switch for every reel, because it is the
+idle worker that stops rather than one LoRA — refuse a stale `revision` with 409. A reel's collection
+is not somewhere a viewer can put things: a gallery transfer refuses it as a destination, which is
+why browsing a reel offers **Copy…** instead of **Move / Copy…**.
 
-A LoRA an administrator has taken out of the reel answers its gallery with
-`status: "off"`, `demo_reel_enabled: false`, no entries, and a message saying so; it holds
+A LoRA an administrator has taken out of the reel answers its status with
+`status: "off"`, `demo_reel_enabled: false`, no entries, and a message saying so, and its images are
+gone rather than hidden; it holds
 no work, so the family's progress counts the LoRAs still taking part. The `PUT` accepts
 `enabled` and replies with the new `demo_reel_enabled`, how many images were
 `images_removed`, and whether the choice `changed`; disabling returns 200 whether or not
@@ -1201,4 +1217,6 @@ the LoRA had produced anything. Configuration replies report how many LoRAs are 
 `library_key` and `lora_identity`. It allows explicit current reel generation IDs
 only, validates shared access again at acceptance, and creates the destination and
 work under the acting user. Its existing submission protocol, receipts, optional
-refinement, and personal destination checks still apply.
+refinement, and personal destination checks still apply. The preview of those same images goes to
+the reel's own `prompt-rerun/preview`, which answers about rows the viewer does not own; the run is
+the personal route, because the new images belong to whoever asked for them.

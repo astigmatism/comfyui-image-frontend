@@ -210,7 +210,7 @@ its original deadline after expiry and across restart; requeue clears it for the
 
 ## Files and deletion
 
-Uploads, original artifacts, and thumbnails are normal files, not database blobs. Paths are relative to the configured data root and filenames are opaque. Every open/delete resolves the target and rejects paths outside the root. LoRA display images are normalized static WebP files derived from Demo Reel results; writing one updates its shared row and removes the superseded file after the metadata transaction commits.
+Uploads, original artifacts, and thumbnails are normal files, not database blobs. Paths are relative to the configured data root and filenames are opaque. Every open/delete resolves the target and rejects paths outside the root. LoRA display images are normalized static WebP files derived from the full-resolution image a Demo Reel names, at up to `CIF_LORA_PICTURE_MAX_EDGE` long edge; writing one updates its shared row and removes the superseded file after the metadata transaction commits. A picture encoded under a smaller cap is rewritten from that same original instead of being kept, so raising the cap needs no migration and converts nothing in one go.
 
 Migration `6e4b9c2a7d15_add_collection_favorites.py` revises `2f8d6a1c4b90` and adds UUID bookmarks with `owner_id`, `collection_id`, and `created_at`. Both foreign keys use `ON DELETE CASCADE`. The unique owner/collection constraint enforces binary favorites; `(owner_id, created_at, id)` supports the mixed feed, and a collection index supports target deletion. Collection and user deletion remove their collection bookmarks automatically; generation favorites likewise cascade on generation or user deletion.
 
@@ -326,8 +326,19 @@ this list's meaning with it rather than orphaning a row. Like the picture column
 signature and no file name; it decides only how many `demo_reel_entries` the matrix asks for, so
 reconcile discards what a narrower list excludes and a downgrade simply forgets the list.
 
-Shared artifacts remain ordinary generation artifacts under the internal owner;
-reel-specific reads validate current eligibility and final-result membership.
+Migration `c8f1a4d70e25` drops `demo_reel_transfers`. The receipts it held existed because
+copying an image out of a reel went through a reel-specific endpoint of its own; a reel's images
+are read through the gallery now, so a copy is an ordinary gallery copy with the gallery's own
+retry behaviour, and nothing writes a receipt any more. The table held no state anybody reads
+back, so the upgrade reads and rewrites nothing, and a downgrade simply recreates the empty table.
+
+Shared artifacts remain ordinary generation artifacts under the internal owner, and a reel's
+collection is the whole of the sharing rule. `services/shared_reads.py` answers, out of
+`demo_reels` alone, whether the collection a viewer is reading is a reel's; every read that takes
+an owner and a collection — the gallery pages, the view inventory, the checkpoint counts, the
+prompt-group runs, an image detail, an artifact file — resolves which rows to read through it, and
+keeps the viewer's own rows for everything that answers about the viewer, such as favorites and
+hidden checkpoint ranks.
 Personal queries do not include system content. Invalidation first revokes shared
 access and marks old generations for cleanup; terminal cleanup uses the existing
 artifact deletion path. Downgrade refuses initialized system ownership and requires

@@ -294,8 +294,17 @@ explicit two-stage production assignments; an unknown explicit text ID still fai
 fake image worker: shared eligibility and slot/checkpoint ordering, five-minute
 admission, random seeds, strength/resolution changes, prompt/tier invalidation,
 concurrent admission, restart and queued cancellation, late-output discard,
-persisted failure backoff, pause revision conflicts, cross-owner access, favorites,
-copy/move rollback and file independence, downloads, and personal prompt re-runs.
+persisted failure backoff, pause revision conflicts, and personal prompt re-runs.
+Browsing is covered at the doors the browser actually uses: a reel's images arrive through the
+paged gallery read and the view inventory, its checkpoint sections and prompt runs through the
+checkpoint-count and prompt-group routes, and a favorite or a hidden rank filters that same view
+differently for the two accounts in it, because the rows are the system account's and the answers
+about the viewer are not. Favoriting, copying, and downloading a reel image stay the actor's own
+rows — with file independence from the original and a halfway failure leaving neither rows nor
+files behind — while moving or deleting one is not offered, and retiring an image is the
+administrator's act on the reel, which leaves the slot asking for another. The index and status
+reads are tested for what each account may see of them, including that a LoRA taken out of the
+Demo Reel leaves the index and its images with it.
 
 `backend/tests/integration/test_lora_thumbnails.py` derives the pictures themselves: first-slot
 derivation and the end of uploading, the earliest favorite keeping a picture, no later slot ever
@@ -308,21 +317,27 @@ one shared row takes the merged choice of every reel of a LoRA. Migration covera
 without a backfill and lets a downgrade forget the preference without touching an image.
 
 `frontend/test/demo-reels.test.mjs` covers literal subject substitution, slot
-ordering, permitted image actions, editor controls, and activity coalescing, and
+ordering, editor controls, and activity coalescing, and
 pins that every `data-demo-action` the settings markup emits is one its click
 handler dispatches on, because a header drawn with a stray name renders a button
-that does nothing at all.
+that does nothing at all. The reel's own views are tested as the pure functions they are: which
+collection is a reel, what each unfinished entry is waiting for with the rest counted rather than
+listed, the controls an administrator is offered against the sentence anybody else is, "switched
+off" against "waiting", the index and its letter placeholder, the action row a shared image
+carries, the tools a reel's toolbar withholds, the scope a reel's Prompt Re-run sends, and an
+unapplied LoRA selection that survives the walk to a reel and back only for the workflow it was
+made in.
 `frontend/e2e/demo-reels.spec.mjs` saves settings through the real API, checks keyboard
 reordering, the slot header's own reorder and delete buttons with a declined and an
-accepted confirmation, and mobile layout, preserves picker drafts, and feeds retained-image
-fixtures through the real photo viewer to verify ordered navigation without a
-five-minute wall-clock delay. The reel is then checked as a gallery: one group per
-prompt slot that collapses and expands, gallery cards whose entire control row -
-including the reel's re-run, copy, move, and regenerate - stays hidden until the
-card is hovered and favors through the reel's own action endpoint, a title area that
-offers only **Edit Demo Reel** beside its close control, and a reopened reel whose
-cards still load their thumbnails, which the observers disposed on close used to
-leave as blank frames. A separate journey grades two checkpoints, chooses one of them for every
+accepted confirmation, and mobile layout, and preserves picker drafts across the walk into a
+reel. Browsing is then checked against a faked appliance whose entries are blocked, which is what
+makes its narration something an assertion can quote: the top-bar entry exists only once there is
+a reel to open, the index is a wall of tiles in the gallery's own viewport with the paging
+sentinel out of it, a tile opens the collection with the strip above its grid, the strip fits the
+viewport at phone width, an ordinary account is offered no pause and no retry, and an
+administrator's pause and retry quote the revision the strip just read. Copy is offered as copy
+alone, Prompt Re-run previews through the reel and runs into the account doing it, the polling
+stops when the view leaves the reel, the reel's collection never appears among the account's own,
+and a LoRA taken out of the reel takes its tile and its narration with it. A separate journey grades two checkpoints, chooses one of them for every
 LoRA picture, saves, and reopens the settings to find that choice waiting.
-Screenshots cover the mobile editor and the reel at desktop
-and phone widths.
+Screenshots cover the mobile editor, the index, and a reel at desktop and phone widths.

@@ -12,16 +12,22 @@ Reel the only writer of ``lora_library_images``; this module is that writer.
 Within a slot, checkpoints are ordered as the reel gallery orders them: the rating account's saved
 A then B checkpoint grades, falling back to checkpoint ID order once that account is gone. Naming
 a checkpoint changes only which of those images is chosen, never what is generated.
+
+The picture is encoded from the full-resolution file of the chosen image, at the size set by
+``CIF_LORA_PICTURE_MAX_EDGE``, and never from that image's already compressed gallery thumbnail.
 """
 
 from __future__ import annotations
 
 import io
 import logging
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from PIL import Image
 from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session
 
@@ -48,15 +54,26 @@ EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 
 @dataclass(frozen=True)
 class Source:
-    """The reel image a LoRA's display image is, or should be, derived from."""
+    """The reel image a LoRA's display image is, or should be, derived from.
+
+    ``edge`` is the long edge of that stored file as it was found, or ``None`` when it was not
+    looked at. A picture is never enlarged, so the edge is also the largest picture this source can
+    supply, which is what tells a stored picture that predates a bigger cap from one that cannot
+    grow.
+    """
 
     generation_id: str
     artifact_id: str
     path: str
+    edge: int | None = None
 
     @property
     def marker(self) -> tuple[str, str]:
         return self.generation_id, self.artifact_id
+
+
+# Asked whether a stored picture is the one the current derivation would produce.
+Current = Callable[[LoraLibraryImage, Source], bool]
 
 
 @dataclass(frozen=True)
@@ -130,8 +147,32 @@ def favorite_times(session: Session, generation_ids: list[str]) -> dict[str, dat
     return {str(generation_id): aware(created) for generation_id, created in rows}
 
 
-def _artifact_file(session: Session, generation: Generation, assets: Any) -> Artifact | None:
-    """The generation's final image, when its stored file can still be read."""
+def _long_edge(path: Path) -> int:
+    """The long edge of a stored image, taken from its header without decoding its pixels."""
+
+    with Image.open(path) as probe:
+        return max(probe.size)
+
+
+def _stored_edge(assets: Any, relative: str | None) -> int | None:
+    """The long edge of a stored image, or None when that stored file cannot be read."""
+
+    if not relative:
+        return None
+    try:
+        return _long_edge(assets.open(relative))
+    except Exception:
+        # A file the store cannot open is no source, and the next sweep looks again once it is back.
+        return None
+
+
+def _artifact_source(session: Session, generation: Generation, assets: Any) -> Source | None:
+    """The generation's final image as a derivation source, while its file can still be read.
+
+    The full-resolution original supplies the picture and the gallery thumbnail only stands in once
+    the original is gone. Deriving from the thumbnail compressed the same pixels a second time, and
+    that second compression is the softness the LoRA card used to show.
+    """
 
     artifact = (
         session.get(Artifact, generation.canonical_artifact_id)
@@ -140,14 +181,17 @@ def _artifact_file(session: Session, generation: Generation, assets: Any) -> Art
     )
     if artifact is None or artifact.generation_id != generation.id:
         return None
-    relative = artifact.thumbnail_path or artifact.storage_path
-    if not relative:
-        return None
-    try:
-        path = assets.open(relative)
-    except Exception:
-        return None
-    return artifact if path.is_file() else None
+    for relative in (artifact.storage_path, artifact.thumbnail_path):
+        edge = _stored_edge(assets, relative)
+        if edge is None:
+            continue
+        return Source(
+            generation_id=str(generation.id),
+            artifact_id=str(artifact.id),
+            path=str(relative),
+            edge=edge,
+        )
+    return None
 
 
 def source_image(
@@ -196,16 +240,12 @@ def source_image(
             or generation.pending_delete
         ):
             continue
-        artifact = _artifact_file(session, generation, assets)
-        if artifact is None:
+        source = _artifact_source(session, generation, assets)
+        if source is None:
             continue
         options.append(
             Option(
-                source=Source(
-                    generation_id=str(generation.id),
-                    artifact_id=str(artifact.id),
-                    path=artifact.thumbnail_path or artifact.storage_path,
-                ),
+                source=source,
                 rank=rank_of(orders.get(str(entry.reel_id), []), str(entry.checkpoint_id)),
                 checkpoint_id=str(entry.checkpoint_id),
                 favorited_at=favorites.get(str(generation.id)),
@@ -221,22 +261,58 @@ def source_image(
     return (favorited or sorted(options, key=lambda option: option.key))[0]
 
 
-def _accepted(row: LoraLibraryImage | None, source: Source) -> bool:
+def _picture_is_current(assets: Any, cap: int) -> Current:
+    """Build the check for whether a stored picture is what this build would derive.
+
+    The derivation marker records *which reel image* a file came from, and it reads the same before
+    and after a change to *how* a picture is made, so it alone cannot tell an old, smaller, more
+    heavily compressed file from a new one. Rather than add a column — a migration for a fact the
+    file can be asked directly, and one every downgrade would have to keep honest — the stored
+    picture's own long edge is the version token: :meth:`AssetStore.store_lora_thumbnail` caps that
+    edge and never enlarges, so a picture smaller than the edge this build would derive from the
+    same source is older work, and one that reached the edge is not.
+
+    A library installed before the cap was raised therefore converges on its own: the next sweep
+    re-derives each LoRA's picture once, from the full-resolution reel image, and afterwards the two
+    edges agree, so the check costs one header probe per LoRA and the sweep stays as cheap to call
+    often as it was. A source too small to fill the cap converges at its own size rather than being
+    re-encoded on every pass.
+    """
+
+    def check(row: LoraLibraryImage, source: Source) -> bool:
+        edge = _stored_edge(assets, row.storage_path)
+        if edge is None:
+            return False
+        return edge >= min(source.edge or cap, cap)
+
+    return check
+
+
+def _accepted(
+    row: LoraLibraryImage | None, source: Source, *, current: Current | None = None
+) -> bool:
     """Whether the stored image already is the one this LoRA's reels agree on.
 
     One LoRA identity can be listed by more than one library, and each of those reels has its own
     first slot. The image is merged across them before it is compared, so the shared picture is
     checked against exactly one image: comparing it against every reel's own choice would let a
     sweep rewrite the same file on every pass to satisfy the other reel.
+
+    ``current`` adds the second question of *which derivation* produced it; without it only the
+    source image is considered.
     """
 
     if row is None or not row.storage_path:
         return False
-    return (row.derived_generation_id, row.derived_artifact_id) == source.marker
+    if (row.derived_generation_id, row.derived_artifact_id) != source.marker:
+        return False
+    return current is None or current(row, source)
 
 
 def _outstanding(
     planned: dict[tuple[str, str], tuple[LoraLibraryImage | None, Option | None]],
+    *,
+    current: Current | None = None,
 ) -> dict[str, tuple[LoraLibraryImage | None, Option | None]]:
     """The work left to do, merged from each reel's view onto the shared per-identity row."""
 
@@ -249,7 +325,7 @@ def _outstanding(
         options = [option for _, option in entries if option is not None]
         if options:
             best = min(options, key=lambda option: option.key)
-            if not _accepted(row, best.source):
+            if not _accepted(row, best.source, current=current):
                 changes[identity] = (row, best)
         elif row is not None and (row.storage_path or row.derived_generation_id):
             changes[identity] = (row, None)
@@ -311,10 +387,12 @@ def _encode(assets: AssetStore, source: Source) -> StoredImage:
 def refresh(container: AppContainer, *, identities: set[tuple[str, str]] | None = None) -> int:
     """Bring LoRA display images in line with their Demo Reels.
 
-    Cheap to call often: a LoRA whose reel still points at the stored image is left
-    completely alone, so the periodic sweep only encodes files that really changed.
-    A saved thumbnail-checkpoint preference is picked up exactly the same way, one small
-    file per LoRA, with nothing in the reel regenerated or invalidated.
+    Cheap to call often: a LoRA whose reel still points at the stored image, and whose stored image
+    is already the size the current derivation makes, is left completely alone, so the periodic
+    sweep only encodes files that really changed. A saved thumbnail-checkpoint preference is picked
+    up exactly the same way, one small file per LoRA, with nothing in the reel regenerated or
+    invalidated. Raising ``CIF_LORA_PICTURE_MAX_EDGE`` converges the same way: every picture is
+    re-derived once, lazily, from the image it already points at.
     Returns the number of LoRAs whose display image was replaced or cleared.
     """
 
@@ -323,7 +401,12 @@ def refresh(container: AppContainer, *, identities: set[tuple[str, str]] | None 
         if config is None:
             return 0
         planned = plan(session, config=config, assets=container.assets, identities=identities)
-        changes = _outstanding(planned)
+        changes = _outstanding(
+            planned,
+            current=_picture_is_current(
+                container.assets, container.assets.settings.lora_picture_max_edge
+            ),
+        )
     if not changes:
         return 0
 

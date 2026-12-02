@@ -1,7 +1,6 @@
 import { icon } from "./icons.mjs";
-import { isAdvancedInput, normalizeThumbnailScale, sortInterfaceInputs } from "./lib.mjs";
-import { controlMarkup, demoReelGalleryCardMarkup, demoReelPlaceholderCardMarkup } from "./render.mjs";
-import { createThumbnailScheduler, installThumbnails } from "./thumbnails.mjs";
+import { isAdvancedInput, sortInterfaceInputs } from "./lib.mjs";
+import { cardSelectButtonMarkup, controlMarkup, deleteGenerationButtonMarkup, galleryCardControlsMarkup } from "./render.mjs";
 
 const escape = (value) => String(value ?? "").replaceAll("&", "&amp;").replaceAll('"', "&quot;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
 const encoded = encodeURIComponent;
@@ -36,61 +35,157 @@ export function moveDemoReelSlot(slots, id, destination) {
   return result;
 }
 
-// The Demo Reel is the main viewport's grouped gallery wearing a dialog: one
-// collapsible group per prompt slot, real image cards in the same responsive
-// grid, and every action revealed on the card instead of written underneath it.
-const slotLabel = (slot, index) => String(slot.title || "").trim() || `Prompt ${index + 1}`;
-const slotEntries = (view, slot) => (view.entries || []).filter((entry) => entry.slot_id === slot.id);
+// A Demo Reel is browsed in the main viewport, as the collection its row in `demo_reels` owns, so
+// this module no longer draws a gallery of its own. What it still draws is the small set of
+// surfaces the feature owns: the index of reels, the status strip above a reel's images, the action
+// row those images carry, and the settings dialog that configures every reel at once.
 
-function reelStatusText(view) {
-  return [
-    `${view.completed || 0} of ${view.expected || 0} images`,
-    view.status,
-    view.rating_username ? `A/B grades from ${view.rating_username}` : "",
-  ].filter(Boolean).join(" · ");
+// A slot is named by its title; a slot left unnamed is still the first prompt or the third, which
+// is what someone reading a blocked entry needs in order to find it in the settings.
+export function slotLabel(slot, index) {
+  return String(slot?.title || "").trim() || `Prompt ${Number(index) + 1}`;
 }
 
-// The slider is the LoRA library's, wearing this dialog: 50% to 150% of this browser's Gallery
-// scale, so 100% is exactly the width the main viewport shows and the reel stays the same grid.
-// The chosen size belongs to the browser that chose it, like the gallery scale and the library's.
-export function demoReelHeaderMarkup(view, thumbnailScale = 100) {
-  const manage = view.can_manage
-    ? `<button type="button" class="icon-button lm-header-button" data-demo-action="settings" aria-label="Edit Demo Reel" title="Edit Demo Reel">${icon("reel")}</button>`
-    : "";
-  return `<header class="dialog-header lm-dialog-header demo-reel-header"><div class="demo-reel-header-copy"><h2 id="demo-reel-title">${escape(view.label)} · Demo Reel</h2><p role="status" data-demo-reel-status>${escape(reelStatusText(view))}</p></div><label class="lm-scale-control"><span>Thumbnail size</span><input type="range" min="50" max="150" step="5" value="${thumbnailScale}" data-demo-reel-scale aria-label="Demo Reel thumbnail size" aria-valuetext="${thumbnailScale}%" /><output data-demo-reel-scale-value>${thumbnailScale}%</output></label><div class="lm-header-actions">${manage}<button type="button" class="icon-button lm-close-button" data-demo-action="close" aria-label="Close Demo Reel" title="Close Demo Reel">${icon("close")}</button></div></header>`;
+// A reel's own collection is its address: the gallery reads it the way it reads any other folder,
+// so the only thing that marks a view as a Demo Reel is that the collection it is showing is one.
+export function reelForCollection(reels, collectionId) {
+  if (!collectionId || !Array.isArray(reels)) return null;
+  return reels.find((entry) => entry.collection_id === collectionId) || null;
 }
 
-function slotGroupMarkup(view, slot, index, collapsed) {
-  const entries = slotEntries(view, slot);
-  if (!entries.length) return "";
-  const id = escape(slot.id);
-  const closed = collapsed.has(slot.id);
-  const label = slotLabel(slot, index);
-  const prompt = expandDemoReelPrompt(slot.prompt, view.subject);
-  const cards = entries.map((entry) => (entry.generation
-    ? demoReelGalleryCardMarkup(entry.generation, { checkpointTiers: view.checkpointTiers })
-    : demoReelPlaceholderCardMarkup(entry))).join("");
-  return `<section class="prompt-group demo-reel-slot-group" data-demo-slot-group="${id}" aria-label="${escape(`${label}, ${entries.length} Demo Reel images`)}"><header class="prompt-group-header"><button type="button" class="prompt-group-collapse" data-demo-action="toggle-slot" data-demo-id="${slot.id}" aria-expanded="${String(!closed)}" aria-controls="demo-reel-slot-${id}" aria-label="${closed ? "Expand" : "Collapse"} ${escape(label)}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 5 7 7-7 7" /></svg></button><span class="demo-reel-slot-copy" title="${escape(prompt)}">${escape(label)}</span><span class="prompt-group-rule" aria-hidden="true"></span><span class="prompt-group-count">${entries.length} ${entries.length === 1 ? "image" : "images"}</span></header><div class="prompt-group-grid" id="demo-reel-slot-${id}" ${closed ? "hidden" : ""}>${cards}</div></section>`;
+// The words the appliance uses for what a reel is doing. The strip says the word rather than
+// paraphrasing it, because the same word names the state in the settings and in the entries below.
+const statusWords = new Set(["off", "paused", "generating", "blocked", "failed", "complete", "waiting"]);
+
+// The rows answer "what is it working on, and what is it waiting for", so they keep the worker's
+// own order. Five of them is what fits above the grid before the strip buries the images it is a
+// caption for; what is left over is counted, because the size of the queue is the useful part.
+const pendingRowLimit = 5;
+
+export function demoReelStatusLines(status, limit = pendingRowLimit) {
+  const word = statusWords.has(status?.status) ? status.status : "waiting";
+  const pendingAll = (status?.entries || []).filter((entry) => entry.state !== "ready");
+  const slots = new Map((status?.slots || []).map((slot, index) => [slot.id, slotLabel(slot, index)]));
+  const pending = pendingAll.slice(0, Math.max(0, limit)).map((entry) => ({
+    id: `${entry.slot_id}/${entry.checkpoint_id}`,
+    // An entry whose slot is no longer in the payload names what happened to it rather than a
+    // number the viewer cannot look up.
+    text: `${slots.get(entry.slot_id) || "Removed prompt"} · ${entry.checkpoint_label || "checkpoint"} — ${entry.state}`,
+    // Only an entry that stopped has a reason worth opening, and it is long enough for a tooltip.
+    title: entry.state === "blocked" || entry.state === "failed" ? String(entry.error || entry.state) : "",
+  }));
+  return {
+    word,
+    summary: `${word} · ${Number(status?.completed) || 0} of ${Number(status?.expected) || 0} images`,
+    pending,
+    omitted: pendingAll.length - pending.length,
+  };
 }
 
-export function demoReelGroupsMarkup(view) {
-  const collapsed = view.collapsed || new Set();
-  const groups = (view.slots || []).map((slot, index) => slotGroupMarkup(view, slot, index, collapsed)).filter(Boolean).join("");
-  // A LoRA that has been taken out of the Demo Reel is not waiting for anything, so it must not
-  // be told images are still five minutes away.
-  const empty = groups ? "" : view.status === "off"
-    ? '<section class="empty-gallery"><h2>Demo Reel is off for this LoRA.</h2><p>Its images were removed. An administrator can turn the Demo Reel back on from this LoRA in the LoRA library.</p></section>'
-    : '<section class="empty-gallery"><h2>No Demo Reel images yet.</h2><p>Images appear after prompts, a generation recipe, and A/B checkpoints are configured, then all users have been idle for five minutes.</p></section>';
-  const hasMore = view.next_offset !== null && view.next_offset !== undefined;
-  return `${groups}${empty}<div class="gallery-sentinel demo-reel-sentinel" data-demo-reel-sentinel${hasMore ? "" : " hidden"}>${hasMore ? '<button type="button" class="button secondary" data-demo-action="more">Load more</button>' : ""}</div>`;
+// The strip is the reel's one line of narration above its images: what the appliance is doing, how
+// far it got, and for the account that owns the appliance the three things it can do about that.
+export function demoReelStatusStripMarkup(status, { error = null } = {}) {
+  // A view that never got a payload says it failed rather than showing nothing above the grid;
+  // one that read a payload once keeps showing it while the next poll is on its way.
+  if (!status) {
+    return error ? `<p class="demo-reel-status-message" role="status">${escape(error)}</p>` : "";
+  }
+  const { summary, pending, omitted } = demoReelStatusLines(status);
+  const button = (action, label, title) => `<button type="button" class="button low demo-reel-status-action" data-action="${escape(action)}" title="${escape(title)}">${escape(label)}</button>`;
+  // Pause and resume are one switch, so the strip offers the position it is not in, and carries
+  // the settings' revision with the click through the state that read this payload.
+  const controls = status.can_manage
+    ? `${button(status.paused ? "demo-reel-resume" : "demo-reel-pause", status.paused ? "Resume" : "Pause", status.paused ? "Let the idle worker make Demo Reel images again" : "Stop making new Demo Reel images")}${button("demo-reel-retry", "Retry", "Try the blocked and failed images again during the next idle period")}${button("demo-reel-settings", "Demo Reel settings", "Open the settings that every Demo Reel shares")}`
+    : '<p class="demo-reel-status-note">These images are made by the appliance while the machine is idle.</p>';
+  const rows = [
+    ...pending.map((row) => `<li${row.title ? ` title="${escape(row.title)}"` : ""}>${escape(row.text)}</li>`),
+    omitted > 0 ? `<li class="demo-reel-status-ellipsis">… and ${omitted} more ${omitted === 1 ? "image" : "images"}</li>` : "",
+  ].join("");
+  return `<p class="demo-reel-status-summary" role="status">${escape(summary)}</p>${status.message ? `<p class="demo-reel-status-message" role="status">${escape(status.message)}</p>` : ""}${rows ? `<ul class="demo-reel-status-entries">${rows}</ul>` : ""}${controls}`;
 }
 
-export function demoReelShellMarkup(view, thumbnailScale = 100) {
-  return `<div class="dialog-frame demo-reel-frame">${demoReelHeaderMarkup(view, thumbnailScale)}<p class="demo-reel-notice form-error" role="alert" data-demo-reel-notice${view.message ? "" : " hidden"}>${escape(view.message || "")}</p><div class="demo-reel-content" data-demo-reel-content>${demoReelGroupsMarkup(view)}</div></div>`;
+// A reel with no images is either switched off or still waiting for an idle period, and that is
+// the one thing an empty grid cannot show.
+export function demoReelEmptyMarkup(status) {
+  if (status?.demo_reel_enabled === false || status?.status === "off") {
+    return '<section class="empty-gallery"><h2>Demo Reel is off for this LoRA.</h2><p>Its images were removed. An administrator can turn the Demo Reel back on from this LoRA in the LoRA library.</p></section>';
+  }
+  return '<section class="empty-gallery"><h2>No Demo Reel images yet.</h2><p>Images appear after prompts, a generation recipe, and A/B checkpoints are configured, then all users have been idle for five minutes.</p></section>';
 }
 
-export function demoReelGalleryMarkup(view, thumbnailScale = 100) {
-  return demoReelShellMarkup(view, thumbnailScale);
+// The index is a wall of LoRAs rather than a list of them: the picture is the reel's own, so a
+// person recognizes the LoRA before they read its name.
+export function demoReelIndexMarkup(reels, { status = "ready", message = null } = {}) {
+  if (status === "loading") {
+    return '<section class="gallery-status" role="status"><h2>Loading Demo Reels…</h2><p>Images shared with every account will appear here.</p></section>';
+  }
+  if (status === "error") {
+    return `<section class="gallery-status gallery-error" role="alert"><h2>Demo Reels temporarily unavailable</h2><p>${escape(message || "The shared reels could not be loaded.")}</p><button type="button" class="button secondary" data-action="retry-demo-reels">Retry Demo Reels</button></section>`;
+  }
+  if (!reels.length) {
+    return '<section class="empty-gallery"><h2>No Demo Reels yet</h2><p>A Demo Reel is a set of images the appliance makes for one LoRA and shows to every account. An administrator turns them on from that LoRA in the LoRA library.</p></section>';
+  }
+  const tiles = reels.map((reel) => {
+    const label = String(reel.label || reel.lora_identity || "");
+    const count = Number(reel.image_count) || 0;
+    // A LoRA that has no picture yet has a broken thumbnail rather than a wrong one, so it keeps
+    // a letter where the picture would be, the way a LoRA card without an image keeps its name.
+    const picture = reel.image_url
+      ? `<img src="${escape(reel.image_url)}" alt="" loading="lazy" />`
+      : `<span class="demo-reel-tile-letter" aria-hidden="true">${escape(label.charAt(0).toUpperCase())}</span>`;
+    return `<div class="demo-reel-tile"><button type="button" class="demo-reel-tile-open" data-action="open-collection" data-collection-id="${escape(reel.collection_id)}" aria-label="Open the Demo Reel for ${escape(label)}, ${count} ${count === 1 ? "image" : "images"}"><span class="demo-reel-tile-preview">${picture}</span><span class="demo-reel-tile-caption"><span class="demo-reel-tile-name" title="${escape(label)}">${escape(label)}</span><span class="demo-reel-tile-subject" title="${escape(reel.subject || "")}">${escape(reel.subject || "")}</span><span class="demo-reel-tile-count">${count} ${count === 1 ? "image" : "images"}</span></span></button></div>`;
+  }).join("");
+  return `<div class="demo-reel-index-heading"><h2>Demo Reels</h2><p>Images the appliance made for each LoRA, shared with every account.</p></div><div class="collection-grid demo-reel-grid">${tiles}</div>`;
+}
+
+// A Demo Reel image is a gallery card with the reel's action row: the same media frame, rank chip,
+// hover scrim and reveal as a personal card, and the same selection control, plus the two things
+// only the account that owns the appliance may do to an image every account is looking at. Copying
+// one into your own folder is not one of them: select it and copy it, as in any other folder.
+export function demoReelCardActionsMarkup(generation, { canManage = false } = {}) {
+  const control = (action, label, glyph) => `<button type="button" class="reel-action-button ${action}-button" data-action="${action}" data-generation-id="${escape(generation.id)}" aria-label="${escape(label)}" title="${escape(label)}">${glyph}</button>`;
+  return `<div class="card-actions card-hover-reveal demo-reel-card-actions" role="group" aria-label="Demo Reel image actions">${galleryCardControlsMarkup(generation)}${control("rerun-generation", "Re-run prompt", icon("rerun"))}${cardSelectButtonMarkup(generation)}${canManage ? control("reel-regenerate", "Regenerate this image", icon("retry")) : ""}${canManage ? deleteGenerationButtonMarkup(generation) : ""}</div>`;
+}
+
+// Browsing a reel is browsing a gallery, but the images are the appliance's: what a selection may
+// do here stops at looking, favoriting, downloading and copying into one's own folders, because
+// nothing a viewer selects can move or delete what every other account is reading.
+export function demoReelToolbarTools(reel) {
+  return reel ? { push: false, move: false, remove: false } : { push: true, move: true, remove: true };
+}
+
+// Prompt Re-run reads the selected images through the reel's own preview and hands the new
+// generations to the viewer, which is what the personal rerun route calls its `demo_reel` scope.
+export function demoReelRerunScope(reel) {
+  return reel ? { library_key: reel.library_key, lora_identity: reel.lora_identity } : null;
+}
+
+// A reel opens as a page, so opening one from the LoRA dialog closes that dialog - and the dialog
+// holds selections nobody has applied yet. The stash is keyed by everything those selections
+// belong to, so coming back cannot hand them to another workflow's stack.
+const draftKeys = ["publication_id", "workflow_sha256", "api_sha256", "manifest_sha256"];
+
+export function demoReelDraftKey(context) {
+  return JSON.stringify([
+    context?.sourceKey || null,
+    context?.control?.id ?? context?.controlId ?? null,
+    draftKeys.map((key) => context?.publicationRevision?.[key] || null),
+  ]);
+}
+
+export function demoReelDraftStash(draft) {
+  if (!draft?.control) return null;
+  return {
+    key: demoReelDraftKey(draft),
+    values: structuredClone(draft.values || []),
+    memory: { ...(draft.memory || {}) },
+  };
+}
+
+export function demoReelDraftRestore(stash, context) {
+  if (!stash || !context?.control) return null;
+  if (stash.key !== demoReelDraftKey(context)) return null;
+  return { values: structuredClone(stash.values), memory: { ...stash.memory } };
 }
 
 
@@ -370,100 +465,18 @@ export function demoReelSettingsMarkup(config, details = {}, context = {}, users
   </form>`;
 }
 
-export function createDemoReels({ root, api, isAdmin, user, notify, onRerun = () => {}, onChanged = () => {}, onClose = () => {}, checkpointTiers = () => ({}), preserveHover = (update) => update() }) {
-  const gallery = document.createElement("dialog");
-  gallery.id = "demo-reel-dialog";
-  gallery.className = "demo-reel-dialog";
-  gallery.setAttribute("aria-labelledby", "demo-reel-title");
+// The settings dialog is the one surface a Demo Reel still owns outright: every reel shares one
+// list of prompt slots, one recipe per model family, and one choice of which checkpoints the
+// appliance develops. It is opened from the LoRA library and from a reel's own status strip, and
+// it owns nothing else - browsing a reel is browsing a collection.
+export function createDemoReelSettings({ root, api, isAdmin = () => false, user, notify = () => {}, onSaved = () => {} }) {
   const editor = document.createElement("dialog");
   editor.id = "demo-reel-settings-dialog";
   editor.className = "demo-reel-settings-dialog";
   editor.setAttribute("aria-labelledby", "demo-reel-settings-title");
-  const transfer = document.createElement("dialog");
-  transfer.className = "demo-reel-transfer-dialog";
-  transfer.setAttribute("aria-label", "Choose destination collection");
-  root.append(gallery, editor, transfer);
-  let view = null, context = {}, settings = null, users = [], timer = null, loading = false, revision = 0, dragId = null, transferDraft = null;
-  let thumbnails = null, paging = null, headerMarkup = "";
-  // The card size this browser chose for this dialog, held as a multiplier of that browser's
-  // Gallery scale. It is written to the dialog element itself, which outlives every render of the
-  // grid inside it, so a refresh or a reopen cannot lose it.
-  let thumbnailScale = 100;
-  const scaleStorageKey = "cif.demo-reel-thumbnail-scale.v1";
-  try { thumbnailScale = normalizeThumbnailScale(localStorage.getItem(scaleStorageKey)); } catch { /* The slider still works when browser storage is unavailable. */ }
-  const applyThumbnailScale = () => gallery.style.setProperty("--demo-reel-card-scale", String(thumbnailScale / 100));
-  applyThumbnailScale();
-  const collapsed = new Set();
+  root.append(editor);
+  let context = {}, settings = null, users = [], dragId = null;
   const details = {};
-  const items = () => (view?.entries || []).flatMap((entry) => entry.generation ? [entry.generation] : []);
-  const find = (id) => items().find((item) => item.id === id);
-  const path = () => demoReelPath(context.libraryKey, context.identity);
-  const contentHost = () => gallery.querySelector("[data-demo-reel-content]");
-  // Collapsed slots and the checkpoint ranks are the dialog's own context: the
-  // markup stays a pure function of the view by carrying them along with it.
-  const marked = () => ({ ...view, collapsed, checkpointTiers: checkpointTiers() });
-  // A cheap fingerprint of everything the grid draws. The five-second poll is
-  // otherwise a re-render every five seconds under a resting cursor.
-  const signature = () => JSON.stringify([
-    view?.completed, view?.expected, view?.status, view?.next_offset, view?.message, view?.can_manage, view?.rating_username,
-    (view?.slots || []).map((slot) => [slot.id, slot.title, slot.prompt]),
-    (view?.entries || []).map((entry) => [entry.id, entry.slot_id, entry.state, entry.error, entry.generation?.id, entry.generation?.status, entry.generation?.is_favorite]),
-  ]);
-  // The gallery's cards load thumbnails through the authenticated scheduler, whose
-  // observers watch the dialog's own scrolling element rather than the page.
-  function mountThumbnails() {
-    thumbnails?.();
-    thumbnails = installThumbnails(contentHost(), { scheduler: createThumbnailScheduler() });
-  }
-  // Paging follows the main viewport: a sentinel near the bottom of the scroll area
-  // loads the next page, and the Load more button stays for a browser without
-  // IntersectionObserver.
-  function observePaging() {
-    paging?.disconnect();
-    paging = null;
-    const sentinel = contentHost()?.querySelector("[data-demo-reel-sentinel]");
-    if (!sentinel || sentinel.hidden || !("IntersectionObserver" in window)) return;
-    paging = new IntersectionObserver((entries) => {
-      if (entries.some((entry) => entry.isIntersecting)) void refresh(true);
-    }, { root: contentHost(), rootMargin: "600px" });
-    paging.observe(sentinel);
-  }
-  function syncHeader() {
-    const notice = gallery.querySelector("[data-demo-reel-notice]");
-    if (notice) { notice.hidden = !view.message; notice.textContent = view.message || ""; }
-    const markup = demoReelHeaderMarkup(marked(), thumbnailScale);
-    const header = gallery.querySelector(".demo-reel-header");
-    if (!header || markup === headerMarkup) { headerMarkup = markup; return; }
-    const focused = header.contains(document.activeElement) ? document.activeElement.dataset.demoAction : null;
-    const sliding = header.contains(document.activeElement) && document.activeElement.matches("[data-demo-reel-scale]");
-    headerMarkup = markup;
-    header.outerHTML = markup;
-    if (focused) gallery.querySelector(`.demo-reel-header [data-demo-action="${CSS.escape(focused)}"]`)?.focus({ preventScroll: true });
-    // A poll that lands between two keystrokes of someone setting the size must not hand the
-    // slider away; the replaced input is the same size, so focus simply goes back to it.
-    else if (sliding) gallery.querySelector(".demo-reel-header [data-demo-reel-scale]")?.focus({ preventScroll: true });
-  }
-  // The dialog keeps its shell, its scroller, and its thumbnail observers: a refresh
-  // replaces the grid only when the fingerprint moved, and hands the hover state and
-  // keyboard position to the gallery's own preservation.
-  function render() {
-    if (!view) return;
-    const content = contentHost();
-    if (!content) {
-      headerMarkup = demoReelHeaderMarkup(marked(), thumbnailScale);
-      gallery.innerHTML = demoReelShellMarkup(marked(), thumbnailScale);
-    } else {
-      const scroll = content.scrollTop;
-      preserveHover(() => { content.innerHTML = demoReelGroupsMarkup(marked()); });
-      content.scrollTop = scroll;
-    }
-    // Closing the dialog disposes the thumbnail install along with its observers,
-    // while the shell and its scroller stay in the DOM: so the grid that the next
-    // open draws is observed only if this open re-installs it.
-    if (!thumbnails) mountThumbnails();
-    syncHeader();
-    observePaging();
-  }
   const caret = (element) => {
     try {
       return [element.selectionStart, element.selectionEnd];
@@ -515,83 +528,10 @@ export function createDemoReels({ root, api, isAdmin, user, notify, onRerun = ()
   async function loadRecipe(sourceKey) {
     details[sourceKey] = await api(`/api/workflows/${encoded(sourceKey)}`);
   }
-  async function refresh(append = false) {
-    if (loading || !gallery.open) return;
-    loading = true;
-    const token = revision;
-    const before = signature();
-    const offset = append ? view?.next_offset : 0;
-    if (append && offset == null) { loading = false; return; }
-    try {
-      const next = await api(`${path()}?offset=${offset || 0}&limit=60`);
-      if (token !== revision || !gallery.open) return;
-      if (append) {
-        const seen = new Set();
-        next.entries = [...view.entries, ...next.entries].filter((entry) => !seen.has(entry.id) && seen.add(entry.id));
-      }
-      else if (view?.entries.length > 60) {
-        for (let start = 60; start < view.entries.length && start < next.expected; start += 60) {
-          const page = await api(`${path()}?offset=${start}&limit=60`);
-          if (token !== revision || !gallery.open) return;
-          next.entries.push(...page.entries);
-          next.next_offset = page.next_offset;
-        }
-      }
-      view = next;
-      // An unchanged page leaves the grid, the hover state, and the thumbnails
-      // exactly where they are; only the header's status line moves.
-      if (signature() === before) syncHeader();
-      else render();
-      onChanged();
-      return true;
-    } catch (error) {
-      if (view) { view.message = error.message; render(); }
-      else notify(error.message, "error");
-      return false;
-    } finally { loading = false; }
-  }
-  async function open(nextContext) {
-    if (!gallery.isConnected) root.append(gallery, editor, transfer);
-    context = nextContext;
-    revision += 1;
-    collapsed.clear();
-    view = { ...nextContext, label: nextContext.label, subject: nextContext.subject, entries: [], slots: [], completed: 0, expected: 0, status: "loading", next_offset: null, can_manage: isAdmin() };
-    render();
-    if (!gallery.open) gallery.showModal();
-    await refresh();
-    clearInterval(timer);
-    timer = setInterval(() => { if (!document.hidden && !editor.open && !transfer.open) void refresh(); }, 5000);
-  }
-  function close() { gallery.close(); }
-  // Sizing the reel's cards is a grid change and nothing else. The cards keep their nodes, so
-  // their thumbnail observers, hover state, scroll position, and paging sentinel all stay put;
-  // only the dialog's own custom property and the control's read-out move. The header fingerprint
-  // is rewritten to match, so the five-second poll finds the header it already drew.
-  gallery.addEventListener("input", (event) => {
-    if (!event.target.matches("[data-demo-reel-scale]")) return;
-    thumbnailScale = normalizeThumbnailScale(event.target.value);
-    event.target.setAttribute("aria-valuetext", `${thumbnailScale}%`);
-    const readout = gallery.querySelector("[data-demo-reel-scale-value]");
-    if (readout) readout.value = `${thumbnailScale}%`;
-    applyThumbnailScale();
-    headerMarkup = demoReelHeaderMarkup(marked(), thumbnailScale);
-    try { localStorage.setItem(scaleStorageKey, String(thumbnailScale)); } catch { /* Keep the in-memory preference. */ }
-  });
-  gallery.addEventListener("close", () => {
-    revision += 1;
-    clearInterval(timer);
-    timer = null;
-    view = null;
-    thumbnails?.();
-    thumbnails = null;
-    paging?.disconnect();
-    paging = null;
-    onClose();
-  });
-  async function openSettings(nextContext = context) {
+  async function open(nextContext = context) {
     if (!isAdmin()) return;
-    if (!editor.isConnected) root.append(gallery, editor, transfer);
-    context = nextContext;
+    if (!editor.isConnected) root.append(editor);
+    context = nextContext || {};
     const [saved, accounts] = await Promise.all([api("/api/admin/demo-reels"), api("/api/admin/users")]);
     settings = structuredClone(saved);
     settings.saved_paused = saved.paused;
@@ -601,42 +541,13 @@ export function createDemoReels({ root, api, isAdmin, user, notify, onRerun = ()
     renderSettings();
     if (!editor.open) editor.showModal();
   }
-  async function action(kind, ids) {
-    if (kind === "favorite") kind = find(ids[0])?.is_favorite ? "unfavorite" : "favorite";
-    await api(`${path()}/actions`, { method: "POST", body: JSON.stringify({ action: kind, generation_ids: ids, revision: view?.revision ?? null }) });
-    await refresh();
-    if (["delete", "move", "regenerate"].includes(kind)) notify("Removed from Demo Reel. A new random image will be generated when everyone is idle.", "success");
-  }
-  async function chooseTransfer(kind, id) {
-    const collections = await api("/api/collections");
-    transferDraft = { kind, id, key: crypto.randomUUID() };
-    transfer.innerHTML = `<form class="dialog-frame" data-demo-transfer-form><h2>${kind === "move" ? "Move" : "Copy"} to collection</h2><label class="field"><span>Destination</span><select name="collection_id"><option value="">Gallery root</option>${collections.map((collection) => `<option value="${escape(collection.id)}">${escape(collection.name)}</option>`).join("")}</select></label><p data-demo-transfer-error class="form-error" role="alert"></p><div class="button-row"><button type="button" class="button secondary" data-demo-action="cancel-transfer">Cancel</button><button type="submit" class="button primary">${kind === "move" ? "Move" : "Copy"}</button></div></form>`;
-    transfer.showModal();
-  }
-  root.addEventListener("click", async (event) => {
+  editor.addEventListener("click", async (event) => {
     const button = event.target.closest("[data-demo-action]");
     if (!button || button.disabled) return;
     const kind = button.dataset.demoAction, id = button.dataset.demoId;
     try {
-      if (kind === "close") close();
-      else if (kind === "settings") await openSettings();
-      else if (kind === "cancel-settings") editor.close();
-      else if (kind === "cancel-transfer") transfer.close();
-      else if (kind === "more") await refresh(true);
-      // The image, details, favorite, recall, and delete controls are the gallery's
-      // own (data-action); the reel only owns slot collapsing, its transfers, and the
-      // generation-side actions the gallery has no equivalent for.
-      else if (kind === "toggle-slot") {
-        if (!gallery.open || !view) return;
-        if (collapsed.has(id)) collapsed.delete(id); else collapsed.add(id);
-        render();
-        gallery.querySelector(`[data-demo-action="toggle-slot"][data-demo-id="${CSS.escape(id)}"]`)?.focus({ preventScroll: true });
-      }
-      else if (kind === "rerun") onRerun(id, { library_key: context.libraryKey, lora_identity: context.identity });
-      else if (["copy", "move"].includes(kind)) await chooseTransfer(kind, id);
-      else if (["delete", "regenerate"].includes(kind)) {
-        if (window.confirm("Remove this Demo Reel image? A fresh random image will replace it during the next idle period. Personal copies are kept.")) await action(kind, [id]);
-      } else if (kind === "slot-add") {
+      if (kind === "cancel-settings") editor.close();
+      else if (kind === "slot-add") {
         const slot = { id: crypto.randomUUID(), title: "", prompt: "", resolutions: {} };
         settings.slots.push(slot);
         renderSettings({ focus: `demo-reel-slot-prompt-${slot.id}` });
@@ -746,7 +657,8 @@ export function createDemoReels({ root, api, isAdmin, user, notify, onRerun = ()
       await api("/api/admin/demo-reels", { method: "PUT", body: JSON.stringify(payload) });
       editor.close();
       notify(`Demo Reel settings saved. Generation waits for ${Math.max(1, Math.round((settings.idle_seconds || 300) / 60))} quiet minutes.`, "success");
-      await refresh();
+      // The strip above the reel quotes the settings' revision, so a save invalidates it.
+      onSaved();
     } catch (error) { settings.error = error.message; renderSettings(); }
     finally { button.disabled = false; }
   });
@@ -769,14 +681,5 @@ export function createDemoReels({ root, api, isAdmin, user, notify, onRerun = ()
     event.preventDefault(); settings.slots = moveDemoReelSlot(settings.slots, dragId, settings.slots.findIndex((slot) => slot.id === row.dataset.demoSlot)); dragId = null; renderSettings();
   });
   editor.addEventListener("dragend", () => { dragId = null; });
-  transfer.addEventListener("submit", async (event) => {
-    event.preventDefault();
-    const button = transfer.querySelector('[type="submit"]'); button.disabled = true;
-    try {
-      await api(`${path()}/actions`, { method: "POST", body: JSON.stringify({ action: transferDraft.kind, generation_ids: [transferDraft.id], collection_id: new FormData(event.target).get("collection_id") || null, key: transferDraft.key }) });
-      transfer.close(); await refresh(); notify("Image saved to your collection.", "success");
-    } catch (error) { transfer.querySelector("[data-demo-transfer-error]").textContent = error.message; }
-    finally { button.disabled = false; }
-  });
-  return { open, close, openSettings, action, find, items, path, refresh, loadMore: () => refresh(true), hasMore: () => view?.next_offset != null, isOpen: () => gallery.open };
+  return { open, close: () => editor.close(), isOpen: () => editor.open };
 }

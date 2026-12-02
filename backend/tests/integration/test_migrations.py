@@ -28,7 +28,7 @@ from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 
 LEGACY_REVISION = "7c9b2d4e6f81"
-HEAD_REVISION = "b5d1e8a3c092"
+HEAD_REVISION = "c8f1a4d70e25"
 DERIVATION_REVISION = "c43d89e12a70"
 THUMBNAIL_REVISION = "7d1a4c8e5b32"
 OPT_OUT_REVISION = "3f9c2a7d5b14"
@@ -662,8 +662,8 @@ def test_migration_up_down_up_cycle(settings_factory) -> None:
         "demo_reel_config",
         "demo_reels",
         "demo_reel_entries",
-        "demo_reel_transfers",
     }.issubset(set(inspect(engine).get_table_names()))
+    assert "demo_reel_transfers" not in set(inspect(engine).get_table_names())
     assert "is_system" in {column["name"] for column in inspect(engine).get_columns("users")}
     assert "source_ratings_json" in {
         column["name"] for column in inspect(engine).get_columns("user_preferences")

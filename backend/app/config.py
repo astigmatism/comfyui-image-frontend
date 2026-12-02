@@ -294,7 +294,13 @@ class Settings(BaseSettings):
 
     upload_max_bytes: int = 20 * 1024 * 1024
     upload_max_pixels: int = 50_000_000
-    thumbnail_max_edge: int = 640
+    # Long-edge cap of the derived WebP served for a gallery card, so cards up to that size on a
+    # large screen arrive at native resolution instead of being enlarged by the browser.
+    thumbnail_max_edge: int = 1024
+    # Long-edge cap of a LoRA's display picture, sized for the LoRA manager's largest card rather
+    # than for a gallery grid. Derivation re-reads the full-resolution artifact, so raising it only
+    # re-derives lazily on the next Demo Reel sweep and never touches an original image.
+    lora_picture_max_edge: int = 720
 
     # Staging area for request-scoped temporary files that can be far larger than
     # the container's /tmp. Deployments run with a read-only root filesystem and a

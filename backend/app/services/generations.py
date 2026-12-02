@@ -18,6 +18,7 @@ if TYPE_CHECKING:
 
 from ..blocking import run_blocking
 from ..config import ComfyUIInstanceConfig
+from ..demo_reel_models import DemoReel
 from ..domain.checkpoint_identity import generation_checkpoint_identity_v1
 from ..domain.compiler import CompileResult, WorkflowCompiler
 from ..domain.lora_stack import validate_lora_runtime
@@ -73,6 +74,7 @@ from .events import add_generation_event, event_payload
 from .gallery_filters import gallery_filter_predicate
 from .generation_activity import retain_deleted_outcome
 from .generation_eta import is_checkpoint_declaration, verified_duration
+from .shared_reads import generation_readable, resolve_read_owner
 from .user_state import asset_is_saved, lock_user_state
 from .worker_pool import ImageWorkerPool
 from .workflow_registry import WorkflowRegistry
@@ -700,11 +702,16 @@ class GenerationService:
         filters: GalleryFilters | None = None,
     ) -> GenerationPage:
         limit = max(1, min(limit, 60))
-        statement = select(*_summary_projection()).where(Generation.owner_id == owner_id)
+        # A collection view reads the rows of whoever owns that collection, which for a shared
+        # Demo Reel is the system account. Filters stay the viewer's: a Favorites filter and the
+        # checkpoint ranks it hides are this account's, not the collection owner's.
+        read_owner = (
+            resolve_read_owner(session, owner_id, collection_id) if collection_scoped else owner_id
+        )
+        statement = select(*_summary_projection()).where(Generation.owner_id == read_owner)
         if filters is not None and filters.filtered:
             statement = statement.where(gallery_filter_predicate(session, owner_id, filters))
         if collection_scoped:
-            self._collection_for_owner(session, owner_id, collection_id)
             statement = statement.where(Generation.pending_delete.is_(False))
             if collection_id is None:
                 statement = statement.where(Generation.collection_id.is_(None))
@@ -730,7 +737,7 @@ class GenerationService:
         next_cursor = (
             _encode_cursor(rows[-1].accepted_at, rows[-1].id) if has_more and rows else None
         )
-        context = self._summary_context(session, owner_id=owner_id, rows=rows)
+        context = self._summary_context(session, owner_id=read_owner, viewer_id=owner_id, rows=rows)
         return GenerationPage(
             items=[self._project_summary(row, context) for row in rows],
             next_cursor=next_cursor,
@@ -743,7 +750,16 @@ class GenerationService:
         owner_id: str,
         rows: list[_GenerationSummaryRow],
         known_favorite_generation_ids: frozenset[str] | None = None,
+        viewer_id: str | None = None,
     ) -> _SummaryContext:
+        """The per-page facts a summary needs.
+
+        ``owner_id`` owns the rows and their artifacts; ``viewer_id`` is the account reading
+        them, and is only different when a shared Demo Reel is being browsed. Favorites belong
+        to the viewer, which is what lets every account favorite a shared image for itself.
+        """
+
+        viewer = viewer_id or owner_id
         generation_ids = [row.id for row in rows]
         if not generation_ids:
             return _SummaryContext({}, {}, frozenset(), frozenset())
@@ -771,7 +787,7 @@ class GenerationService:
                 str(value)
                 for value in session.scalars(
                     select(Favorite.generation_id).where(
-                        Favorite.owner_id == owner_id,
+                        Favorite.owner_id == viewer,
                         Favorite.generation_id.in_(generation_ids),
                     )
                 )
@@ -935,10 +951,35 @@ class GenerationService:
             publication_id=row.publication_id,
         )
 
+    def _settle_reel_pictures(self, session: Session, generations: list[Generation]) -> None:
+        """Re-derive the shared LoRA picture that a just-favorited reel image supplies.
+
+        A Demo Reel image is what the library shows as that LoRA's picture, and a favorite is
+        the account's own choice about which image that should be. The idle sweep converges on
+        the same answer; settling here means the click is visible the next time the library is
+        opened rather than after the next interval.
+        """
+
+        reels = self.demo_reels
+        if reels is None:
+            return
+        collections = {
+            generation.collection_id for generation in generations if generation.collection_id
+        }
+        if not collections:
+            return
+        for reel in session.scalars(
+            select(DemoReel).where(DemoReel.collection_id.in_(collections))
+        ):
+            reels.thumbnail(reel.library_key, reel.lora_identity)
+
     def add_favorite(
         self, session: Session, *, owner_id: str, generation_id: str
     ) -> FavoriteSummary:
-        generation = self.get_owned(session, owner_id, generation_id)
+        # A favorite is always the viewer's own, even on an image the viewer does not own:
+        # favoriting a Demo Reel image bookmarks it and, per the reel's rule, can become the
+        # shared picture of that LoRA for everyone.
+        generation = generation_readable(session, owner_id, generation_id)
         favorite = session.scalar(
             select(Favorite).where(
                 Favorite.owner_id == owner_id,
@@ -960,10 +1001,12 @@ class GenerationService:
                 )
                 if favorite is None:
                     raise
-        return self.favorite_summary(session, favorite, generation)
+        summary = self.favorite_summary(session, favorite, generation)
+        self._settle_reel_pictures(session, [generation])
+        return summary
 
     def remove_favorite(self, session: Session, *, owner_id: str, generation_id: str) -> None:
-        generation = self.get_owned(session, owner_id, generation_id)
+        generation = generation_readable(session, owner_id, generation_id)
         session.execute(
             delete(Favorite).where(
                 Favorite.owner_id == owner_id,
@@ -971,6 +1014,9 @@ class GenerationService:
             )
         )
         session.commit()
+        # Undoing the favorite can hand the LoRA's picture back to the image the reel's own
+        # display order prefers, so settle that too.
+        self._settle_reel_pictures(session, [generation])
 
     def favorite_summary(
         self, session: Session, favorite: Favorite, generation: Generation

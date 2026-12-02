@@ -15,6 +15,17 @@ from PIL import Image, ImageOps, UnidentifiedImageError
 from ..config import Settings
 from ..errors import AppError
 
+# Encoder settings shared by every derived picture: a gallery thumbnail and a LoRA display image.
+# Both re-encode pixels somebody already cared about, so the quality is set where the artifacts stop
+# being visible at the sizes the cards show them at, not where they save the last few kilobytes.
+# Neither derived file is the only copy of anything, so changing this never costs an image.
+DERIVED_WEBP_QUALITY = 88
+
+# An image artifact is allowed to be far larger than an upload, and a LoRA's display picture is now
+# derived from one, so the ceilings that let an artifact be stored let it be read back as well.
+_ARTIFACT_MAX_BYTES_FACTOR = 20
+_ARTIFACT_MAX_PIXELS_FACTOR = 4
+
 
 @dataclass(frozen=True)
 class StoredImage:
@@ -35,6 +46,18 @@ class AssetStore:
         self.uploads_dir = settings.uploads_dir
         self.assets_dir.mkdir(parents=True, exist_ok=True)
         self.uploads_dir.mkdir(parents=True, exist_ok=True)
+
+    @property
+    def artifact_max_bytes(self) -> int:
+        """Byte ceiling a stored image artifact may carry, and so re-read under."""
+
+        return self.settings.upload_max_bytes * _ARTIFACT_MAX_BYTES_FACTOR
+
+    @property
+    def artifact_max_pixels(self) -> int:
+        """Decoded-pixel ceiling a stored image artifact may carry, and so re-read under."""
+
+        return max(self.settings.upload_max_pixels * _ARTIFACT_MAX_PIXELS_FACTOR, 1)
 
     def store_upload(self, source: BinaryIO, *, kind: str) -> StoredImage:
         raw = _read_limited(source, self.settings.upload_max_bytes)
@@ -108,18 +131,30 @@ class AssetStore:
         return await self._store_async(lambda: self.store_reference_content(content))
 
     def store_lora_thumbnail(self, source: BinaryIO) -> StoredImage:
-        """Keep only a small shared display image, never the uploaded original."""
+        """Keep only a small shared display image, never the full-resolution image it came from.
 
-        content = _read_limited(source, self.settings.upload_max_bytes)
-        image = self._decode_image(content, require_static=True)
+        The source is a stored artifact rather than an upload: a LoRA's picture is derived from the
+        full-resolution image of its Demo Reel, because deriving it from that image's own gallery
+        thumbnail compressed the same pixels twice and the second pass is the blur. It is therefore
+        read and decoded under the ceilings that let the artifact be stored, not the upload ones.
+        """
+
+        content = _read_limited(source, self.artifact_max_bytes)
+        image = self._decode_image(
+            content, max_pixels=self.artifact_max_pixels, require_static=True
+        )
         if str(image.format or "").upper() not in {"PNG", "JPEG", "WEBP"}:
             raise AppError("upload_invalid", "LoRA images must be static PNG, JPEG, or WebP files.")
         thumb = ImageOps.exif_transpose(image)
         thumb = thumb.convert("RGBA" if "A" in thumb.getbands() else "RGB")
-        edge = min(self.settings.thumbnail_max_edge, 320)
+        # A LoRA card is shown larger than a gallery card, so it has its own cap instead of being
+        # tied to the gallery thumbnail size. ``thumbnail`` never enlarges, which is what lets
+        # lora_thumbnails tell a picture made under an older, smaller cap from one that simply has
+        # no more pixels to give.
+        edge = self.settings.lora_picture_max_edge
         thumb.thumbnail((edge, edge))
         buffer = io.BytesIO()
-        thumb.save(buffer, format="WEBP", quality=82, method=4)
+        thumb.save(buffer, format="WEBP", quality=DERIVED_WEBP_QUALITY, method=4)
         encoded = buffer.getvalue()
         relative = f"lora-images/{uuid.uuid4()}.webp"
         self._atomic_write(relative, encoded)
@@ -139,7 +174,7 @@ class AssetStore:
     def store_artifact(
         self, content: bytes, *, generation_id: str, kind: str = "image"
     ) -> StoredImage:
-        if len(content) > self.settings.upload_max_bytes * 20:
+        if len(content) > self.artifact_max_bytes:
             raise AppError(
                 "artifact_persistence_failed", "Generated artifact exceeds storage limits."
             )
@@ -156,7 +191,7 @@ class AssetStore:
                 height=0,
                 sha256=sha256,
             )
-        image = self._decode_image(content, max_pixels=max(self.settings.upload_max_pixels * 4, 1))
+        image = self._decode_image(content, max_pixels=self.artifact_max_pixels)
         detected_format = image.format or "PNG"
         mime = Image.MIME.get(detected_format, "image/png")
         extension = {"image/png": ".png", "image/jpeg": ".jpg", "image/webp": ".webp"}.get(
@@ -255,7 +290,7 @@ class AssetStore:
             thumb = thumb.convert("RGBA" if "A" in thumb.getbands() else "RGB")
         thumb.thumbnail((self.settings.thumbnail_max_edge, self.settings.thumbnail_max_edge))
         buffer = io.BytesIO()
-        thumb.save(buffer, format="WEBP", quality=82, method=4)
+        thumb.save(buffer, format="WEBP", quality=DERIVED_WEBP_QUALITY, method=4)
         relative = f"assets/{generation_id}/thumb-{uuid.uuid4()}.webp"
         self._atomic_write(relative, buffer.getvalue())
         return relative

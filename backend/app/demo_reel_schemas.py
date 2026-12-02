@@ -71,12 +71,15 @@ class DemoReelUpdate(APIModel):
 
 
 class DemoReelAction(APIModel):
-    action: Literal[
-        "favorite", "unfavorite", "copy", "move", "delete", "regenerate", "retry", "pause", "resume"
-    ]
+    """An administrator's act on the reel itself.
+
+    Personal acts — favoriting, downloading, copying — are gallery acts on a gallery full of
+    other people's images, and they read and write the account's own rows. These change what the
+    reel is developing, so only an administrator performs them, and only here.
+    """
+
+    action: Literal["delete", "regenerate", "retry", "pause", "resume"]
     generation_ids: list[str] = Field(default_factory=list, max_length=1000)
-    collection_id: str | None = None
-    key: UUID | None = None
     revision: int | None = Field(default=None, ge=0)
 
 

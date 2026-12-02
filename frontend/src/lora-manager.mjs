@@ -1,6 +1,10 @@
 import { loraEnableStrength, loraStackError } from "./lora-stack.mjs";
 import { loraManagerMarkup, moveEnabledLora, reconcileLoraDraft, subjectPreview } from "./lora-gallery.mjs";
 import { normalizeThumbnailScale } from "./lib.mjs";
+// A Demo Reel opens as a page, so leaving this dialog for one has to keep the selections nobody
+// has applied yet; what they belong to - this workflow, this control, this publication - is the
+// reel feature's own rule, so the key and the restore live with it.
+import { demoReelDraftRestore, demoReelDraftStash } from "./demo-reels.mjs";
 export { loraManagerMarkup } from "./lora-gallery.mjs";
 
 const encoded = (value) => encodeURIComponent(value);
@@ -29,6 +33,8 @@ export function loraPublicationRevisionMatches(first, second) {
 
 export function installLoraManager(root, { api, context, apply, onImages, notify = () => {}, isAdmin = () => false, adminController = null, onDemoReel = () => {}, onDemoSettings = () => {} }) {
   let draft = null;
+  // The one draft that outlives a closed dialog, because a reel is a page and this is not.
+  let reelDraft = null;
   let returnFocus = null;
   let dragId = null;
   let touchDrag = null;
@@ -154,6 +160,10 @@ export function installLoraManager(root, { api, context, apply, onImages, notify
     returnFocus = button;
     const imageStore = createImageStore(ctx);
     draft = { ...ctx, owner, publicationRevision: structuredClone(ctx.publicationRevision || null), values: structuredClone(ctx.values), memory: { ...ctx.memory }, imageStore, error: "", busy: false, panel: null, menuId: null };
+    // Coming back from a reel puts the unsaved selections back where they were left; coming back
+    // to a different workflow, or to a republished one, leaves them where they are.
+    const restored = demoReelDraftRestore(reelDraft, draft);
+    if (restored) { draft.values = restored.values; draft.memory = restored.memory; }
     render();
     configureCancel();
     dialog().showModal();
@@ -230,6 +240,7 @@ export function installLoraManager(root, { api, context, apply, onImages, notify
   async function save() {
     if (!draft || draft.busy || draft.reconcileError || adminController?.state.busy || draft.management) return;
     const session = draft;
+    reelDraft = null;
     const current = context(draft.control.id, draft.owner);
     if (current?.sourceKey !== draft.sourceKey || !loraPublicationRevisionMatches(current?.publicationRevision, draft.publicationRevision)) {
       draft.error = "The workflow changed. Reopen the LoRA manager.";
@@ -319,6 +330,9 @@ export function installLoraManager(root, { api, context, apply, onImages, notify
     if (demoButton || demoSettings) {
       const item = draft.control.items.find((entry) => entry.id === demoButton?.dataset.loraDemoReel) || draft.control.items[0];
       const ctx = { libraryKey: draft.libraryKey, identity: item?.lora_identity, label: item?.label, subject: item?.trigger_word || item?.label };
+      // Only the reel closes the dialog on the application's behalf, so only the reel is owed a
+      // copy of what has not been applied yet.
+      if (demoButton) reelDraft = demoReelDraftStash(draft);
       void Promise.resolve(demoButton ? onDemoReel(ctx) : onDemoSettings(ctx)).catch((error) => notify(error.message, "error"));
       return;
     }

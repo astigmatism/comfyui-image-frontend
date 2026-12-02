@@ -1,6 +1,22 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { demoReelGalleryMarkup, demoReelHeaderMarkup, demoReelPath, demoReelSettingsMarkup, expandDemoReelPrompt, moveDemoReelSlot } from "../src/demo-reels.mjs";
+import {
+  demoReelCardActionsMarkup,
+  demoReelDraftRestore,
+  demoReelDraftStash,
+  demoReelEmptyMarkup,
+  demoReelIndexMarkup,
+  demoReelPath,
+  demoReelRerunApi,
+  demoReelRerunScope,
+  demoReelSettingsMarkup,
+  demoReelStatusLines,
+  demoReelStatusStripMarkup,
+  demoReelToolbarTools,
+  expandDemoReelPrompt,
+  moveDemoReelSlot,
+  reelForCollection,
+} from "../src/demo-reels.mjs";
 import { createActivityReporter } from "../src/user-activity.mjs";
 
 test("slot prompts expand every subject placeholder literally and slots reorder without edits", () => {
@@ -10,6 +26,129 @@ test("slot prompts expand every subject placeholder literally and slots reorder 
   assert.deepEqual(slots.map((slot) => slot.id), ["a", "b"]);
   assert.equal(moveDemoReelSlot(slots, "b", -1), slots);
   assert.equal(demoReelPath("krea2", "lr1_a"), "/api/demo-reels/krea2/lr1_a");
+});
+
+// A reel owns a real collection, so the only question any view asks is "is the collection I am
+// reading one of these". Everything below answers that from the index payload alone.
+const reels = [
+  { library_key: "krea2", lora_identity: "lr1_a", library_label: "Krea 2", label: "Alpha", subject: "alpha", collection_id: "col-a", image_count: 3, image_url: "/api/lora-library/images/lr1_a/content?v=1", can_manage: false },
+  { library_key: "krea2", lora_identity: "lr1_b", library_label: "Krea 2", label: "Beta", subject: "beta", collection_id: "col-b", image_count: 0, image_url: null, can_manage: true },
+];
+
+test("a collection is a Demo Reel because the index says it is, and never because it was once", () => {
+  assert.equal(reelForCollection(reels, "col-b"), reels[1]);
+  assert.equal(reelForCollection(reels, "col-c"), null);
+  // Home, and any view without a collection, is the viewer's own rather than a reel.
+  for (const id of [null, undefined, ""]) assert.equal(reelForCollection(reels, id), null);
+  assert.equal(reelForCollection(null, "col-a"), null);
+  // A reel that leaves the index - switched off, or its LoRA deleted - stops being one on the
+  // next read rather than keeping a view alive that the appliance no longer offers.
+  assert.equal(reelForCollection(reels.slice(1), "col-a"), null);
+});
+
+const status = ({ entries = [], ...overrides } = {}) => ({
+  library_key: "krea2",
+  lora_identity: "lr1_a",
+  label: "Alpha",
+  subject: "alpha",
+  collection_id: "col-a",
+  slots: [{ id: "s1", title: "Portrait", prompt: "{subject} portrait", resolutions: [] }, { id: "s2", title: "", prompt: "{subject} beside a lake", resolutions: [] }],
+  entries: [{ slot_id: "s1", checkpoint_id: "c1", checkpoint_label: "Flux Dev", state: "ready", error: null, generation_id: "g1" }, ...entries],
+  status: "generating",
+  completed: 2,
+  expected: 6,
+  paused: false,
+  revision: 7,
+  demo_reel_enabled: true,
+  can_manage: false,
+  rating_username: "admin",
+  message: null,
+  ...overrides,
+});
+
+test("the strip says what the appliance is doing in its own words, and names what it is working on", () => {
+  const lines = demoReelStatusLines(status({
+    entries: [
+      { slot_id: "s1", checkpoint_id: "c2", checkpoint_label: "Realvis", state: "queued", error: null, generation_id: null },
+      { slot_id: "s2", checkpoint_id: "c1", checkpoint_label: "Flux Dev", state: "blocked", error: "The workflow has no checkpoint input", generation_id: null },
+    ],
+  }));
+  assert.equal(lines.word, "generating");
+  assert.equal(lines.summary, "generating · 2 of 6 images");
+  // A slot with no title of its own is still the second prompt, and the entry reads as the
+  // worker's own sentence: which picture, on which checkpoint, at what stage.
+  assert.deepEqual(lines.pending.map((row) => row.text), [
+    "Portrait · Realvis — queued",
+    "Prompt 2 · Flux Dev — blocked",
+  ]);
+  assert.equal(lines.pending[0].title, "");
+  assert.equal(lines.pending[1].title, "The workflow has no checkpoint input");
+  assert.equal(lines.omitted, 0);
+  // A status word the appliance has not invented yet reads as waiting rather than as a blank.
+  assert.equal(demoReelStatusLines(status({ status: "teleporting" })).word, "waiting");
+  assert.equal(demoReelStatusLines(null).summary, "waiting · 0 of 0 images");
+});
+
+test("the strip shows five entries and counts the rest, because the queue length is the news", () => {
+  const many = Array.from({ length: 9 }, (unused, index) => ({
+    slot_id: "s1", checkpoint_id: `c${index}`, checkpoint_label: `Checkpoint ${index}`, state: "queued", error: null, generation_id: null,
+  }));
+  const lines = demoReelStatusLines(status({ entries: many }));
+  assert.equal(lines.pending.length, 5);
+  assert.equal(lines.omitted, 4);
+  const markup = demoReelStatusStripMarkup(status({ entries: many }));
+  assert.match(markup, /class="demo-reel-status-ellipsis">… and 4 more images</);
+  // An image that is finished is not something the reel is working on, so it is not a row.
+  assert.doesNotMatch(demoReelStatusStripMarkup(status()), /<li>/);
+});
+
+test("an administrator gets the switch, the retry and the settings; everyone else gets one sentence", () => {
+  const user = demoReelStatusStripMarkup(status());
+  assert.doesNotMatch(user, /data-action="demo-reel-/);
+  assert.match(user, /<p class="demo-reel-status-note">These images are made by the appliance while the machine is idle\.<\/p>/);
+  const admin = demoReelStatusStripMarkup(status({ can_manage: true }));
+  assert.deepEqual([...admin.matchAll(/data-action="(demo-reel-[a-z]+)"/g)].map((match) => match[1]), [
+    "demo-reel-pause", "demo-reel-retry", "demo-reel-settings",
+  ]);
+  // Pause and resume are one switch, so the strip offers the position it is not in.
+  const paused = demoReelStatusStripMarkup(status({ can_manage: true, paused: true }));
+  assert.match(paused, /data-action="demo-reel-resume"/);
+  assert.doesNotMatch(paused, /data-action="demo-reel-pause"/);
+  // The server's own explanation of why nothing is happening travels with the word for it.
+  assert.match(demoReelStatusStripMarkup(status({ message: "No workflow has a checkpoint input." })), /demo-reel-status-message[^>]*>No workflow has a checkpoint input\.<\/p>/);
+  // Nothing read, nothing to say - unless the read itself failed.
+  assert.equal(demoReelStatusStripMarkup(null), "");
+  assert.match(demoReelStatusStripMarkup(null, { error: "Demo Reels are disabled." }), /demo-reel-status-message[^>]*>Demo Reels are disabled\.<\/p>/);
+});
+
+test("an empty reel says whether it is off or merely waiting for an idle period", () => {
+  assert.match(demoReelEmptyMarkup(status({ status: "off", demo_reel_enabled: false })), /Demo Reel is off for this LoRA/);
+  assert.match(demoReelEmptyMarkup(status({ status: "waiting" })), /No Demo Reel images yet/);
+  // A folder the viewer owns offers to have cards moved in; this one belongs to the appliance.
+  assert.doesNotMatch(demoReelEmptyMarkup(status()), /move cards in|Generate images here/);
+});
+
+test("the index is a wall of LoRAs that leads into the gallery, and says what it cannot show", () => {
+  const markup = demoReelIndexMarkup(reels);
+  assert.match(markup, /<h2>Demo Reels<\/h2>/);
+  // Clicking a tile is opening a collection, which is the only route a reel has.
+  assert.match(markup, /class="demo-reel-tile-open" data-action="open-collection" data-collection-id="col-a"/);
+  assert.match(markup, /src="\/api\/lora-library\/images\/lr1_a\/content\?v=1"/);
+  assert.match(markup, /class="demo-reel-tile-count">3 images<\/span>/);
+  assert.match(markup, /class="demo-reel-tile-subject" title="beta">beta<\/span>/);
+  // A LoRA without a picture gets its first letter rather than a broken thumbnail.
+  assert.match(markup, /class="demo-reel-tile-letter" aria-hidden="true">B<\/span>/);
+  assert.match(markup, /data-collection-id="col-b" aria-label="Open the Demo Reel for Beta, 0 images"/);
+  const single = demoReelIndexMarkup([{ ...reels[0], image_count: 1 }]);
+  assert.match(single, /Open the Demo Reel for Alpha, 1 image"/);
+  assert.match(single, /class="demo-reel-tile-count">1 image<\/span>/);
+  assert.match(demoReelIndexMarkup([], { status: "loading" }), /Loading Demo Reels/);
+  const failed = demoReelIndexMarkup([], { status: "error", message: "Sign in again." });
+  assert.match(failed, /Sign in again\./);
+  assert.match(failed, /data-action="retry-demo-reels"/);
+  const none = demoReelIndexMarkup([]);
+  assert.match(none, /No Demo Reels yet/);
+  assert.doesNotMatch(none, /demo-reel-tile"/);
 });
 
 const reelGeneration = (manage) => ({
@@ -30,109 +169,64 @@ const reelGeneration = (manage) => ({
   demo_reel: { can_manage: manage },
 });
 
-const reelView = ({ manage = false, ...overrides } = {}) => ({
-  label: "Alpha",
-  subject: "<subject>",
-  slots: [{ id: "s", title: "Portrait", prompt: "{subject} beside a lake" }],
-  entries: [{ id: "e", slot_id: "s", checkpoint_label: "A model", state: "ready", generation: reelGeneration(manage) }],
-  completed: 1,
-  expected: 1,
-  status: "complete",
-  next_offset: null,
-  can_manage: manage,
-  ...overrides,
-});
-
-test("the reel is the grouped gallery: one group per slot, gallery cards, no captions", () => {
-  const user = demoReelGalleryMarkup(reelView());
-  // The header names the slot, draws the rule, and counts the images; the slot's
-  // prompt, which settings already show in full, is a tooltip rather than a line.
-  assert.match(user, /class="demo-reel-slot-copy" title="&lt;subject&gt; beside a lake">Portrait<\/span>/);
-  assert.match(user, /class="prompt-group-count">1 image</);
-  const header = user.slice(user.indexOf("prompt-group-header"), user.indexOf("prompt-group-grid"));
-  assert.doesNotMatch(header.replace(/title="[^"]*"/, ""), /beside a lake/);
-  assert.match(user, /class="prompt-group demo-reel-slot-group"/);
-  assert.match(user, /class="prompt-group-grid" id="demo-reel-slot-s"/);
-  assert.match(user, /data-gallery-card="generation" data-generation-id="g"/);
-  assert.match(user, /--gallery-media-aspect: 1024 \/ 768/);
-  // The images carry no caption strip: every action is a control on the card.
-  assert.doesNotMatch(user, /demo-reel-caption|demo-reel-actions|demo-reel-grid|demo-reel-image/);
-  for (const action of ["open-photo", "open-detail", "toggle-favorite", "recall"]) {
+test("a reel card is a gallery card, and it can still be selected", () => {
+  const user = demoReelCardActionsMarkup(reelGeneration(false));
+  for (const action of ["open-detail", "toggle-favorite", "recall"]) {
     assert.match(user, new RegExp(`data-action="${action}" data-generation-id="g"`));
   }
   assert.match(user, /class="download-button" href="\/image" download/);
-  assert.match(user, /data-demo-action="rerun" data-demo-id="g"/);
-  assert.match(user, /data-demo-action="copy" data-demo-id="g"/);
-  for (const action of ["move", "regenerate"]) assert.doesNotMatch(user, new RegExp(`data-demo-action="${action}"`));
-  assert.doesNotMatch(user, /delete-generation-button/);
-  // A manager moves, regenerates, and deletes; the reel's own actions stay.
-  const admin = demoReelGalleryMarkup(reelView({ manage: true }));
-  for (const action of ["move", "regenerate"]) assert.match(admin, new RegExp(`data-demo-action="${action}" data-demo-id="g"`));
+  // Selection is what the toolbar's favorite, download and copy depend on, so the row that
+  // replaced the gallery's own has to keep the checkbox the selection module looks for.
+  assert.match(user, /class="card-select-button" data-action="select-gallery-card" data-generation-id="g" role="checkbox" aria-checked="false" aria-label="Select image card"/);
+  assert.match(user, /data-action="rerun-generation" data-generation-id="g"/);
+  // Retiring an image every account is looking at, and asking for a replacement, is the
+  // appliance owner's call rather than a viewer's.
+  assert.doesNotMatch(user, /data-action="reel-regenerate"|delete-generation-button/);
+  const admin = demoReelCardActionsMarkup(reelGeneration(true), { canManage: true });
+  assert.match(admin, /data-action="reel-regenerate" data-generation-id="g"/);
   assert.match(admin, /class="delete-generation-button"/);
-  // An entry without an image yet keeps its place in the grid as a card, and it is
-  // the idle worker's own business to retry it: nobody is offered a button for that.
-  const failed = demoReelGalleryMarkup(reelView({
-    manage: true,
-    entries: [{ id: "e", slot_id: "s", checkpoint_label: "A model", state: "failed", error: "Out of video memory", generation: null }],
-  }));
-  assert.match(failed, /data-gallery-card="demo-entry"/);
-  assert.match(failed, /Out of video memory/);
-  assert.doesNotMatch(failed, /data-demo-action="retry"/);
+  // Copying a shared image into your own folder happens through the selection, not the card.
+  for (const action of ["copy", "move"]) assert.doesNotMatch(user, new RegExp(`data-action="${action}"`));
 });
 
-test("the title area carries the reel's one control and paging follows the gallery", () => {
-  const actions = (markup) => {
-    const header = markup.slice(markup.indexOf("<header class="), markup.indexOf("</header>") + 9);
-    return [...header.matchAll(/data-demo-action="([a-z-]+)"/g)].map((match) => match[1]);
-  };
-  const user = demoReelGalleryMarkup(reelView());
-  assert.deepEqual(actions(user), ["close"]);
-  // Retrying failed images and pausing the background worker belong to the process
-  // that produces them, so the reel that browses the results offers neither - and
-  // pausing stays available where the reel is configured.
-  assert.doesNotMatch(user, /data-demo-action="(retry|pause|resume)"/);
-  assert.match(user, /data-demo-action="close"[^>]*aria-label="Close Demo Reel"/);
-  const admin = demoReelGalleryMarkup(reelView({ manage: true }));
-  assert.deepEqual(actions(admin), ["settings", "close"]);
-  assert.match(admin, /data-demo-action="settings"[^>]*aria-label="Edit Demo Reel"/);
-  // Paging is a sentinel the dialog watches; the button stays for a browser without
-  // IntersectionObserver.
-  assert.match(user, /data-demo-reel-sentinel hidden/);
-  const paged = demoReelGalleryMarkup(reelView({ next_offset: 2 }));
-  assert.match(paged, /data-demo-reel-sentinel[^>]*><button[^>]*data-demo-action="more"/);
-  // Slots collapse like prompt groups, and nothing but the header moves.
-  const collapsed = demoReelGalleryMarkup({ ...reelView(), collapsed: new Set(["s"]) });
-  assert.match(collapsed, /class="prompt-group-collapse" data-demo-action="toggle-slot" data-demo-id="s" aria-expanded="false"/);
-  assert.match(collapsed, /id="demo-reel-slot-s" hidden/);
+test("browsing a reel stops offering the tools that would move what everyone is reading", () => {
+  assert.deepEqual(demoReelToolbarTools(null), { push: true, move: true, remove: true });
+  assert.deepEqual(demoReelToolbarTools(reels[0]), { push: false, move: false, remove: false });
+  // Even an administrator browsing the reel uses the settings for that, not the toolbar.
+  assert.deepEqual(demoReelToolbarTools(reels[1]).move, false);
 });
 
-test("the reel sizes its cards from inside the dialog, beside the title rather than among the actions", () => {
-  const header = (scale) => demoReelHeaderMarkup(reelView({ manage: true }), scale);
-  // The control is the LoRA library's own: same range, step, accessible name, value, and
-  // read-out, so the two dialogs cannot drift apart. 100% means this browser's Gallery scale.
-  assert.match(header(100), /<label class="lm-scale-control"><span>Thumbnail size<\/span><input type="range" min="50" max="150" step="5" value="100" data-demo-reel-scale aria-label="Demo Reel thumbnail size" aria-valuetext="100%" \/><output data-demo-reel-scale-value>100%<\/output><\/label>/);
-  assert.match(header(130), /value="130" data-demo-reel-scale aria-label="Demo Reel thumbnail size" aria-valuetext="130%" \/><output data-demo-reel-scale-value>130%<\/output>/);
-  // The slider is not an action: the cluster beside it stays the reel icon and Close, which is
-  // what the gallery's own header count asserts.
-  const markup = header(100);
-  assert.ok(markup.indexOf("data-demo-reel-scale") < markup.indexOf("lm-header-actions"));
-  const actions = markup.slice(markup.indexOf("lm-header-actions"));
-  assert.deepEqual([...actions.matchAll(/data-demo-action="([a-z-]+)"/g)].map((match) => match[1]), ["settings", "close"]);
-  // The default is the Gallery scale itself, so a reel nobody sized draws as it always did.
-  assert.match(demoReelHeaderMarkup(reelView()), /value="100"/);
+test("a reel's Prompt Re-run names the reel, and its own scope is what the personal route expects", () => {
+  assert.deepEqual(demoReelRerunScope(reels[1]), { library_key: "krea2", lora_identity: "lr1_b" });
+  assert.equal(demoReelRerunScope(null), null);
+  const seen = [];
+  const api = (path, options) => { seen.push([path, JSON.parse(options.body)]); return Promise.resolve({}); };
+  const wrapped = demoReelRerunApi(api);
+  void wrapped("/api/gallery/prompt-rerun/preview", { body: JSON.stringify({ generation_ids: ["g"], collection_ids: [], demo_reel: demoReelRerunScope(reels[0]) }) });
+  assert.equal(seen[0][0], "/api/demo-reels/krea2/lr1_a/prompt-rerun/preview");
+  assert.deepEqual(seen[0][1], { generation_ids: ["g"], collection_ids: [] });
+  // A personal selection keeps the personal preview route, and keeps its scope with it.
+  void wrapped("/api/gallery/prompt-rerun/preview", { body: JSON.stringify({ generation_ids: ["g"], collection_ids: [], scope: { favorites_only: true } }) });
+  assert.equal(seen[1][0], "/api/gallery/prompt-rerun/preview");
+  assert.deepEqual(seen[1][1].scope, { favorites_only: true });
 });
 
-test("a dialog closes with the application's glyph, not a multiplication sign", () => {
-  // Every dialog header this change touches draws the stroked close glyph the icons beside it
-  // use, sized and stroked by the same rule, instead of a text character at text size.
-  const close = (markup) => markup.slice(markup.indexOf("lm-close-button"), markup.indexOf("lm-close-button") + 400);
-  for (const markup of [demoReelGalleryMarkup(reelView()), demoReelGalleryMarkup(reelView({ manage: true }))]) {
-    assert.match(close(markup), /aria-label="Close Demo Reel" title="Close Demo Reel"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="m6 6 12 12M18 6 6 18" \/><\/svg>/);
-    assert.doesNotMatch(close(markup), /×/);
-  }
-  const settings = demoReelSettingsMarkup({ slots: [], recipes: {}, strengths: {}, libraries: [] }, {}, {}, []);
-  assert.match(settings, /class="icon-button lm-close-button" data-demo-action="cancel-settings" aria-label="Close Demo Reel settings" title="Close Demo Reel settings"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="m6 6 12 12M18 6 6 18" \/><\/svg>/);
-  assert.doesNotMatch(close(settings), /×/);
+test("a reel closes the LoRA dialog without losing the selections made in it", () => {
+  const context = { sourceKey: "library-krea2", control: { id: "library" }, publicationRevision: { publication_id: "p1", workflow_sha256: "w1", api_sha256: "a1", manifest_sha256: "m1" } };
+  const draft = { ...context, values: [{ id: "lr1_a", strength: 1.2 }], memory: { lr1_a: 0.8 } };
+  const stash = demoReelDraftStash(draft);
+  // Coming back to the same workflow, control and publication hands the draft straight back.
+  assert.deepEqual(demoReelDraftRestore(stash, context), { values: [{ id: "lr1_a", strength: 1.2 }], memory: { lr1_a: 0.8 } });
+  // The stash is a copy: the dialog keeps mutating its own values in the meantime.
+  draft.values[0].strength = 0.1;
+  assert.deepEqual(demoReelDraftRestore(stash, context).values, [{ id: "lr1_a", strength: 1.2 }]);
+  // Any of the three things the selections belong to having changed means they are not these
+  // selections any more, and applying a stranger's stack is worse than losing them.
+  assert.equal(demoReelDraftRestore(stash, { ...context, sourceKey: "panel" }), null);
+  assert.equal(demoReelDraftRestore(stash, { ...context, control: { id: "loras" } }), null);
+  assert.equal(demoReelDraftRestore(stash, { ...context, publicationRevision: { ...context.publicationRevision, workflow_sha256: "w2" } }), null);
+  assert.equal(demoReelDraftRestore(null, context), null);
+  assert.equal(demoReelDraftStash({ values: [] }), null);
 });
 
 test("settings keep random seeds implicit and offer independent prompt save and cancel", () => {
@@ -152,7 +246,7 @@ test("every action the settings markup emits is one the editor dispatches", () =
     libraries: [],
   };
   const markup = demoReelSettingsMarkup(config, {}, {}, []);
-  // The dispatcher in createDemoReels matches on the emitted name, so a header drawing
+  // The dispatcher in createDemoReelSettings matches on the emitted name, so a header drawing
   // data-demo-action="slot-slot-up" renders a button that does nothing when clicked.
   const actions = [...new Set([...markup.matchAll(/data-demo-action="([a-z-]+)"/g)].map((match) => match[1]))].sort();
   assert.deepEqual(actions, ["cancel-settings", "slot-add", "slot-delete", "slot-down", "slot-up"]);

@@ -104,6 +104,9 @@ export function shellMarkup(state) {
         <div class="topbar-right">
           <div id="collection-bar-host" class="collection-bar-host">${renderCollectionBar(state.collections, state.currentCollectionId, {
             collectionsStatus: state.collectionsStatus,
+            reelsIndex: Boolean(state.reelsIndex),
+            reel: state.reel || null,
+            homeRoute: state.personalRoute || null,
           })}</div>
           <div id="gallery-selection-toolbar" class="gallery-selection-toolbar" role="group" aria-label="Selection actions" hidden></div>
           <div class="topbar-spacer"></div>
@@ -117,6 +120,9 @@ export function shellMarkup(state) {
             <input id="gallery-scale" type="range" min="0" max="100" step="1" value="${state.galleryScale}" aria-label="Gallery scale" aria-valuetext="${state.galleryScale}%" />
           </label>
           <div id="generation-activity-host" class="generation-activity-host" aria-live="off" aria-atomic="true">${generationActivityMarkup(state)}</div>
+          ${/* Built before the reel index has been read, so it starts hidden and is revealed by
+             the read rather than rebuilt. */ ""}
+          <button type="button" class="button low demo-reels-launch-button" data-action="open-reels" title="Images the appliance made for each LoRA, shared with every account"${state.reels?.length ? "" : " hidden"}>Demo Reels</button>
           <details class="account-menu">
             <summary aria-label="Account menu">${escapeHtml(state.session.user.username)}</summary>
             <div class="menu-popover" role="menu">
@@ -134,6 +140,7 @@ export function shellMarkup(state) {
       <main class="gallery-viewport" id="gallery-viewport">
         <div id="service-banner"></div>
         <div id="prompt-rerun-progress-host" hidden></div>
+        <div id="demo-reel-status" class="demo-reel-status" hidden></div>
         <div id="gallery" class="gallery-grid" aria-live="polite"></div>
         <div id="gallery-sentinel" class="gallery-sentinel"><button class="button secondary" data-action="load-more">Load more</button></div>
       </main>
@@ -1638,9 +1645,13 @@ export function galleryMarkup(
     galleryLayout = "grouped",
     hideThumbnails = false,
     checkpointTiers = {},
+    actionsMarkup = cardActionsMarkup,
+    emptyMarkup = null,
   } = {},
 ) {
-  const cardMarkup = (generation) => galleryCardMarkup(generation, { hideThumbnail: hideThumbnails, checkpointTiers });
+  // A Demo Reel is an ordinary collection wearing the gallery's own cards, and the only thing the
+  // reel adds is the action row those cards carry.
+  const cardMarkup = (generation) => galleryCardMarkup(generation, { hideThumbnail: hideThumbnails, checkpointTiers, actionsMarkup });
   const tiles = collections
     .filter((collection) => (collection.parent_id ?? null) === currentCollectionId)
     .map((collection) => collectionTileMarkup(collection))
@@ -1660,6 +1671,9 @@ export function galleryMarkup(
     return `${tileGrid}<section class="gallery-status gallery-error" role="alert"><h2>Gallery temporarily unavailable</h2><p>${escapeHtml(message || "Retained history could not be loaded.")}</p><button type="button" class="button secondary" data-action="retry-gallery">Retry gallery</button></section>${cards}`;
   }
   if (!generations.length && !tiles) {
+    // A view that says what its own emptiness means - a reel that is off, or merely waiting for
+    // an idle period - says it instead of the folder's "move cards in".
+    if (emptyMarkup) return `${tileGrid}${emptyMarkup}`;
     if (excludedCheckpointRanks.length === CHECKPOINT_TIER_DEFINITIONS.length) {
       return `${tileGrid}<section class="empty-gallery"><h2>All model ranks are hidden</h2><p>Turn on a rank above to show its images.</p><button type="button" class="button secondary" data-action="show-all-checkpoint-ranks">Show all ranks</button></section>`;
     }
@@ -1788,19 +1802,31 @@ export function collectionTileMarkup(collection) {
 export function renderCollectionBar(
   collections,
   currentCollectionId,
-  { collectionsStatus = "ready" } = {},
+  { collectionsStatus = "ready", reelsIndex = false, reel = null, homeRoute = null } = {},
 ) {
-  const ancestors = collectionAncestors(collections, currentCollectionId);
-  const crumbs = [
-    currentCollectionId
+  // Home is the personal view the viewer came from. A Demo Reel is another account's collection,
+  // so the folders it sits in belong to nobody looking at it, and the trail has to start from
+  // where the viewer was rather than from where the collection is.
+  const homeHref = homeRoute ? `#/c/${encodeURIComponent(homeRoute)}` : "#/";
+  const homeCrumb = reel || reelsIndex
+    ? `<a href="${homeHref}" data-action="open-collection" data-collection-id="${escapeHtml(homeRoute || "")}">Home</a>`
+    : currentCollectionId
       ? '<a href="#/" data-action="open-collection" data-collection-id="">Home</a>'
-      : '<span aria-current="location">Home</span>',
+      : '<span aria-current="location">Home</span>';
+  const ancestors = reel || reelsIndex ? [] : collectionAncestors(collections, currentCollectionId);
+  const crumbs = [
+    homeCrumb,
     ...ancestors.map((collection, index) =>
       index === ancestors.length - 1
         ? `<span aria-current="location">${escapeHtml(collection.name)}</span>`
         : `<a href="#/c/${encodeURIComponent(collection.id)}" data-action="open-collection" data-collection-id="${escapeHtml(collection.id)}">${escapeHtml(collection.name)}</a>`,
     ),
-  ].join('<span class="collection-crumb-separator" aria-hidden="true">/</span>');
+  ];
+  if (reelsIndex) crumbs.push('<span aria-current="location">Demo Reels</span>');
+  else if (reel) crumbs.push(
+    '<a href="#/reels" data-action="open-reels">Demo Reels</a>',
+    `<span aria-current="location">${escapeHtml(reel.label || "Demo Reel")}</span>`,
+  );
   const loading = collectionsStatus === "loading";
   const atDepthCap = Boolean(
     currentCollectionId &&
@@ -1809,10 +1835,13 @@ export function renderCollectionBar(
   const newCollectionTitle = atDepthCap
     ? escapeHtml(collectionDepthMessage())
     : "Create a collection here";
+  // A reel is not a place a viewer can put things: making a folder here, or a folder inside it,
+  // would ask the appliance's account for room it never offered.
+  const shared = Boolean(reel || reelsIndex);
   return `<nav id="collection-bar" class="collection-bar" aria-label="Collections">
-    <div class="collection-crumbs">${crumbs}</div>
+    <div class="collection-crumbs">${crumbs.join('<span class="collection-crumb-separator" aria-hidden="true">/</span>')}</div>
     <div class="collection-toolbar-actions">
-      <button type="button" class="button low new-collection-launch-button" data-action="new-collection" ${loading || atDepthCap ? "disabled" : ""} title="${newCollectionTitle}"><span class="new-collection-plus" aria-hidden="true">+</span><span class="new-collection-label">New collection</span></button>
+      ${shared ? "" : `<button type="button" class="button low new-collection-launch-button" data-action="new-collection" ${loading || atDepthCap ? "disabled" : ""} title="${newCollectionTitle}"><span class="new-collection-plus" aria-hidden="true">+</span><span class="new-collection-label">New collection</span></button>`}
     </div>
   </nav>`;
 }
@@ -1907,12 +1936,6 @@ export function galleryCardMarkup(generation, { hideThumbnail = false, checkpoin
       ${cancel}
     </div>
   </article>`;
-}
-
-// A Demo Reel image is a gallery card with the reel's action row: the same media
-// frame, rank chip, hover scrim, and hover reveal, and no caption underneath.
-export function demoReelGalleryCardMarkup(generation, { checkpointTiers = {} } = {}) {
-  return galleryCardMarkup(generation, { checkpointTiers, actionsMarkup: demoReelCardActionsMarkup });
 }
 
 export function generationProgressMarkup(generation, { now = Date.now() } = {}) {
@@ -2128,7 +2151,7 @@ export function cardSelectButtonMarkup(item, kind = "generation") {
 
 // The four controls every image card carries. Extracted so the Demo Reel's cards
 // cannot drift from the gallery's: one definition, two action rows.
-function galleryCardControlsMarkup(generation) {
+export function galleryCardControlsMarkup(generation) {
   const artifact = generation.display_artifact;
   const recallTitle = generation.recall_warning
     || generation.recall_unavailable_reason
@@ -2142,42 +2165,7 @@ export function cardActionsMarkup(generation) {
   return `<div class="card-actions card-hover-reveal" role="group" aria-label="Generation actions">${galleryCardControlsMarkup(generation)}${cardSelectButtonMarkup(generation)}${deleteGenerationButtonMarkup(generation)}</div>`;
 }
 
-// A Demo Reel image adds the reel's own actions to the gallery card's. They travel
-// as data-demo-action because they act on the reel entry, not on the gallery item:
-// re-run asks the reel scope, copy and move use the reel's transfer receipt, and
-// regenerate replaces this slot's image instead of deleting the generation.
-export function demoReelCardActionsMarkup(generation) {
-  const manage = Boolean(generation.demo_reel?.can_manage);
-  const control = (kind, label, glyph, extra = "") => `<button type="button" class="reel-action-button ${kind}-button" data-demo-action="${kind}" data-demo-id="${escapeHtml(generation.id)}" aria-label="${escapeHtml(label)}" title="${escapeHtml(label)}"${extra}>${glyph}</button>`;
-  const move = manage
-    ? `<button type="button" class="move-generation-button" data-demo-action="move" data-demo-id="${escapeHtml(generation.id)}" aria-label="Move to a collection" title="Move to a collection">${icon("folder")}</button>`
-    : "";
-  return `<div class="card-actions card-hover-reveal demo-reel-card-actions" role="group" aria-label="Demo Reel image actions">${galleryCardControlsMarkup(generation)}${control("rerun", "Re-run prompt", icon("rerun"))}${control("copy", manage ? "Copy to a collection" : "Copy to one of your collections", icon("duplicate"))}${move}${manage ? control("regenerate", "Regenerate this image", icon("retry")) : ""}${deleteGenerationButtonMarkup(generation)}</div>`;
-}
-
-// Slot images that do not exist yet - queued, generating, failed, or blocked -
-// still hold their place in the grid, as a card rather than as a foreign box.
-// Retrying them is the idle worker's own business, so the card only says what it
-// is waiting for, and why when the reason belongs to that image.
-export function demoReelPlaceholderCardMarkup(entry) {
-  const labels = {
-    missing: "Waiting for an idle period",
-    running: "Generating",
-    ready: "Waiting for its image",
-    failed: "Generation failed",
-    blocked: "Generation blocked",
-  };
-  const label = labels[entry.state] || statusLabel(entry.state);
-  return `<article class="gallery-card demo-reel-placeholder-card" data-gallery-card="demo-entry" data-demo-entry-id="${escapeHtml(entry.id)}">
-    <div class="card-media-frame">
-      <div class="card-media" aria-label="${escapeHtml(`${entry.checkpoint_label}, ${label}`)}"><div class="status-placeholder"><div class="status-symbol" aria-hidden="true"></div><strong>${escapeHtml(label)}</strong>${entry.error ? `<span class="status-error">${escapeHtml(entry.error)}</span>` : ""}${entry.checkpoint_label ? `<span class="status-runtime">${escapeHtml(entry.checkpoint_label)}</span>` : ""}</div></div>
-      <div class="card-hover-scrim" aria-hidden="true"></div>
-    </div>
-  </article>`;
-}
-
 export function deleteGenerationButtonMarkup(generation, extraClasses = "") {
-  if (generation.demo_reel && !generation.demo_reel.can_manage) return "";
   const deletePending = Boolean(generation.delete_pending);
   return `<button type="button" class="delete-generation-button${extraClasses ? ` ${extraClasses}` : ""}" data-action="delete-generation" data-generation-id="${escapeHtml(generation.id)}"${deletePending ? " disabled" : ""} aria-label="${deletePending ? "Deletion pending" : "Delete generation"}" title="${deletePending ? "Cancellation and deletion are being reconciled" : "Permanently delete this generation"}">
     <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M4 7h16M9 7V4h6v3m3 0-1 13H7L6 7m4 4v5m4-5v5" /></svg>
@@ -2312,7 +2300,7 @@ export function favoriteButtonMarkup(generation, extraClasses = "", itemType = "
   </button>`;
 }
 
-export function detailMarkup(detail) {
+export function detailMarkup(detail, { canDelete = true } = {}) {
   const artifacts = detail.artifacts || [];
   const imageGroups = detailImageGroups(detail, artifacts);
   const imageCount = Object.values(imageGroups).reduce((count, images) => count + images.length, 0);
@@ -2360,7 +2348,7 @@ export function detailMarkup(detail) {
     </div>
     <footer class="dialog-actions">
       ${detail.cancel_allowed ? `<button type="button" class="button secondary" data-action="cancel-generation" data-generation-id="${escapeHtml(detail.id)}">Cancel generation</button>` : ""}
-      ${!detail.demo_reel || detail.demo_reel.can_manage ? `<button type="button" class="button destructive" data-action="delete-generation" data-generation-id="${escapeHtml(detail.id)}" ${detail.delete_pending ? "disabled" : ""}>${detail.delete_pending ? "Deletion pending…" : "Delete permanently"}</button>` : ""}
+      ${canDelete ? `<button type="button" class="button destructive" data-action="delete-generation" data-generation-id="${escapeHtml(detail.id)}" ${detail.delete_pending ? "disabled" : ""}>${detail.delete_pending ? "Deletion pending…" : "Delete permanently"}</button>` : ""}
       <button class="button primary" value="close">Close</button>
     </footer>
   </form>`;

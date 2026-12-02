@@ -1,30 +1,35 @@
 # LoRA Demo Reels
 
-Each LoRA card's **Demo Reel** control opens its shared gallery above the picker.
-That gallery is the main viewport's grouped view: one collapsible group per prompt
-slot, each headed by the slot's title, a rule drawn across, and how many images it
-holds — the slot's own prompt stays available as a tooltip rather than as a line of
-text. Inside each group sit the gallery's own cards, whose controls — details,
-download, favorite, recall, re-run, copy, move, regenerate, and delete — are
-revealed on hover and never written underneath the image. Paging follows the
-viewport too, so a long reel loads as it is scrolled. The header's **Thumbnail
-size** slider is the LoRA library's own control, and it scales the reel's cards
-between 50% and 150% of this browser's **Gallery scale** — 100% is exactly the
-width the main viewport shows, so the slider sizes the reel against the gallery
-rather than replacing the gallery's choice. That size belongs to the browser that
-chose it: it returns when the page reloads, and a second browser starts at the
-gallery's width. Beside the dialog's close button, an administrator is offered
-one icon: **Edit Demo Reel**. Retrying failed images and pausing the background
-worker are the business of the process that produces them, so neither is offered
-while browsing the results; pausing remains
-available where the reel is configured. Returning preserves uncommitted LoRA
-selections and scroll position. Images use the normal photo viewer. Reel
-collections stay outside normal navigation.
+A Demo Reel is browsed where every other image is browsed: in the main gallery.
+**Demo Reels** in the top bar lists the LoRAs that are being developed, each with the
+picture its reel already supplies for it, and choosing one opens that reel as the
+collection it is — the gallery's own cards, layouts, paging, selection, filters, photo
+viewer, and details dialog, with nothing reel-specific rebuilt behind them. Grouping
+does what the reel's own headings used to do: one slot's prompt, rendered across
+checkpoints, is one prompt run, so **Grouped** reads slot by slot and **By
+checkpoint** reads model family by family, both of them the gallery's own layouts
+rather than a reel's imitation of one.
+
+The images belong to the reel rather than to whoever is looking, so a browsing account can
+favorite, download, copy, recall, and re-run them, and cannot move or delete them: moving
+what everybody is looking at is not a personal act. What a reel still owes, and what is wrong
+with it, is the reel's business, so the strip above its grid says how complete it is and offers an
+administrator **Pause**, **Resume**, **Retry**, and **Demo Reel settings**, while any other
+account reads the same progress with no buttons. Pause is the idle worker's own switch and the
+appliance has one of it rather than one per LoRA, so pausing from a reel's strip pauses them all,
+and the word the strip shows is the word the settings report. The strip re-reads the reel every few seconds,
+as the dialog it replaces did, because another account's idle work never arrives on this
+browser's stream.
+
+A reel is a hidden directory of the home folder rather than a shelf in it: its collection is
+never listed among the account's own collections and is reached by name from the reel list.
+Browsing over to the LoRA library and back leaves nothing behind — selections you had not saved
+there are still waiting where you left them.
 
 ## Setup
 
 Administrators choose **Demo Reel settings** in the LoRA picker header, beside its
-close button. The editor is also available inside each reel. Opened from a LoRA it
+close button, or from the strip above any reel they are browsing. Opened from a LoRA it
 additionally offers that LoRA's own strength override inside the family card whose
 strength it replaces, named for the LoRA it applies to.
 
@@ -96,11 +101,12 @@ discards unfinished attempts and restarts the five-minute quiet period.
 ## Actions and invalidation
 
 Signed-in users can download, privately favorite, copy, recall, and re-run prompts.
-Copies and re-runs belong to the acting user. Administrators can additionally
-delete, move, or regenerate shared results. Move copies into a personal collection
-before removing the shared result. Transfer receipts prevent duplicate copies
-after lost responses, and failures roll back the destination. Personal copies
-own independent files and survive reel invalidation.
+Copies and re-runs belong to the acting user, and every one of those acts is the gallery's
+own act on the reel's collection, so it behaves exactly as it does among the account's own
+images: the copy has its own files and survives anything the reel does afterwards, and a copy
+that fails halfway leaves neither rows nor files behind. Administrators can additionally
+delete or regenerate a shared result, which retires that entry and asks the idle loop for
+another picture in its place.
 
 Delete, move, and regenerate leave missing combinations for the next idle period.
 Prompt/resolution changes invalidate affected slots; recipe changes invalidate the
@@ -173,7 +179,9 @@ changed, and never interrupts or fails reel work. See
 ## Storage and access
 
 Migration `c43d89e12a70` adds `users.is_system`, `demo_reel_config`, `demo_reels`,
-`demo_reel_entries`, and `demo_reel_transfers`. Configuration stores ordered slots,
+`demo_reel_entries`, and `demo_reel_transfers` — the last of which `c8f1a4d70e25` drops again,
+once copying out of a reel became an ordinary gallery copy with the gallery's own retry behaviour
+instead of a reel endpoint needing receipts of its own. Configuration stores ordered slots,
 family recipes and overrides as revision-checked JSON. Entries uniquely identify
 each reel/slot/checkpoint combination, with durable failure/backoff state.
 Migration `7d1a4c8e5b32` adds the two columns by which a LoRA's display image names
@@ -197,8 +205,12 @@ pass develops every graded checkpoint again.
 Generations, hidden collections, and artifacts use a protected internal account.
 It cannot sign in, be reset/deleted, or appear in account-management choices.
 Once initialized, downgrade requires backup recovery instead of silently dropping
-system-owned content. Shared APIs verify current membership in a named reel;
-ordinary personal APIs retain owner isolation. Only successful, current final
-results are shared. Artifact access is revalidated instead of cached immutably.
+system-owned content. What may be read is decided once, in `services/shared_reads.py`: a
+collection is shared exactly when `demo_reels` says it is a reel's, so an account reads a reel
+through the ordinary personal routes and reads nobody else's private work at all, and a reel
+that has been switched off shares nothing. What may be *written* stays personal: favorites,
+downloads, and copies are the actor's own rows, while emptying a reel is the administrator's
+`actions` route. Only successful, current final results are shared, and artifact access is
+revalidated instead of cached immutably.
 
 See [API routes](api.md), [database](database.md), and [testing](testing.md).

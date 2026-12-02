@@ -61,15 +61,3 @@ class DemoReelEntry(Base):
     failures: Mapped[int] = mapped_column(Integer, default=0)
     next_retry_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     error: Mapped[str | None] = mapped_column(Text)
-
-
-class DemoReelTransfer(Base):
-    """Receipts prevent an ambiguous copy/move response from duplicating personal copies."""
-
-    __tablename__ = "demo_reel_transfers"
-    actor_id: Mapped[str] = mapped_column(
-        String(36), ForeignKey("users.id", ondelete="CASCADE"), primary_key=True
-    )
-    key: Mapped[str] = mapped_column(String(36), primary_key=True)
-    digest: Mapped[str] = mapped_column(String(64))
-    generation_ids: Mapped[list[Any]] = mapped_column(JSON)

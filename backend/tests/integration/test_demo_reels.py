@@ -86,6 +86,31 @@ def configure(client, detail, *, slots=1):
     return result.json(), f"/api/demo-reels/krea2/{identity}"
 
 
+def reel(client, path):
+    """The index entry for the reel at `path`: how a browser finds its collection."""
+
+    identity = path.rsplit("/", 1)[1]
+    result = client.get("/api/demo-reels")
+    assert result.status_code == 200, result.text
+    entry = next((item for item in result.json() if item["lora_identity"] == identity), None)
+    assert entry is not None, result.text
+    return entry
+
+
+def images(client, collection_id, **parameters):
+    """A collection's images through the door every gallery image arrives by."""
+
+    query = "&".join(
+        [
+            f"collection_id={collection_id}",
+            *(f"{key}={value}" for key, value in parameters.items()),
+        ]
+    )
+    result = client.get(f"/api/generations?{query}")
+    assert result.status_code == 200, result.text
+    return result.json()["items"]
+
+
 def tick(client, *, quiet=False):
     service = client.app.state.container.demo_reels
     if quiet:
@@ -143,7 +168,7 @@ def test_idle_admission_order_prompt_strength_random_seeds_and_isolation(reel_cl
     seed = first.resolved_seeds_json
     assert seed
     finish(client, first.id)
-    view = client.get(path).json()
+    view = client.get(f"{path}/status").json()
     assert view["completed"] == 1 and view["expected"] == 4
     assert [entry["slot_id"] for entry in view["entries"]] == [settings["slots"][0]["id"]] * 2 + [
         settings["slots"][1]["id"]
@@ -158,54 +183,51 @@ def test_idle_admission_order_prompt_strength_random_seeds_and_isolation(reel_cl
     assert all(user["id"] != SYSTEM_OWNER_ID for user in client.get("/api/admin/users").json())
 
 
-def test_shared_permissions_favorites_copy_idempotency_and_independent_files(reel_client):
+def test_browsing_a_reel_is_browsing_a_gallery_and_its_writes_stay_personal(reel_client):
     client, detail, admin_cookie, user_cookie = reel_client
     _, path = configure(client, detail)
     tick(client, quiet=True)
     first = jobs(client)[0]
     finish(client, first.id)
     restore_cookie(client, user_cookie)
-    view = client.get(path).json()
-    image = next(entry["generation"] for entry in view["entries"] if entry["generation"])
+    collection_id = reel(client, path)["collection_id"]
+    image = images(client, collection_id)[0]
     assert client.get(image["display_artifact"]["content_url"]).status_code == 200
-    assert client.get(f"/api/generations/{first.id}").status_code == 404
-    assert (
-        client.get(f"/api/artifacts/{image['display_artifact']['id']}/content").status_code == 404
-    )
-    assert (
-        client.post(
-            path + "/actions",
-            headers={"X-CSRF-Token": csrf(client)},
-            json={"action": "delete", "generation_ids": [first.id]},
-        ).status_code
-        == 403
-    )
-    assert client.get(path + f"/generations/{first.id}/recall").json()["available"]
-    assert (
-        client.post(
-            path + "/actions", json={"action": "favorite", "generation_ids": [first.id]}
-        ).status_code
-        == 403
-    )
+    assert client.get(f"/api/generations/{first.id}").status_code == 200
+    # Reading the reel is not owning it: the account's own gallery and collection list stay
+    # exactly as they were, and the reel's images arrive only in the reel's own view.
+    assert client.get("/api/generations").json()["items"] == []
+    assert client.get("/api/collections").json() == []
+    assert client.get(f"/api/generations/{first.id}/recall").json()["available"]
     headers = {"X-CSRF-Token": csrf(client)}
+    # A favorite, a copy, and a download are the viewer's own acts on somebody else's image, so
+    # they need the viewer's own credentials and leave the reel itself untouched.
+    assert client.put(f"/api/generations/{first.id}/favorite", json={}).status_code == 403
+    assert client.put(f"/api/generations/{first.id}/favorite", headers=headers).status_code == 200
+    assert images(client, collection_id)[0]["is_favorite"]
+    folder = client.post("/api/collections", headers=headers, json={"name": "Reel copies"})
+    assert folder.status_code == 201, folder.text
+    destination = folder.json()["id"]
+    copied = client.post(
+        "/api/gallery/transfer",
+        headers=headers,
+        json={"operation": "copy", "generation_ids": [first.id], "collection_id": destination},
+    )
+    assert copied.status_code == 200, copied.text
+    clone_id = copied.json()["generation_ids"][0]
+    clone_url = client.get(f"/api/generations/{clone_id}").json()["artifacts"][0]["content_url"]
+    # Moving it would move the system account's property, and an image that is not yours to move
+    # is simply not there.
     assert (
         client.post(
-            path + "/actions",
+            "/api/gallery/transfer",
             headers=headers,
-            json={"action": "favorite", "generation_ids": [first.id]},
+            json={"operation": "move", "generation_ids": [first.id], "collection_id": destination},
         ).status_code
-        == 200
+        == 404
     )
-    assert client.get(path).json()["entries"][0]["generation"]["is_favorite"]
-    request = {"action": "copy", "generation_ids": [first.id], "key": str(uuid4())}
-    copied = client.post(path + "/actions", headers=headers, json=request)
-    assert copied.status_code == 200, copied.text
-    assert client.post(path + "/actions", headers=headers, json=request).json() == copied.json()
-    clone_id = copied.json()["generation_ids"][0]
-    cloned = client.get(f"/api/generations/{clone_id}").json()
-    clone_url = cloned["artifacts"][0]["content_url"]
     restore_cookie(client, admin_cookie)
-    assert not client.get(path).json()["entries"][0]["generation"]["is_favorite"]
+    assert not images(client, collection_id)[0]["is_favorite"]
     assert (
         client.post(
             path + "/actions",
@@ -216,6 +238,8 @@ def test_shared_permissions_favorites_copy_idempotency_and_independent_files(ree
     )
     tick(client)
     restore_cookie(client, user_cookie)
+    # The copy has its own files and its own owner, so the reel letting go of the image it was
+    # built from takes nothing away from the account that copied it.
     assert client.get(clone_url).status_code == 200
     with client.app.state.container.db.session_factory() as session:
         clone = session.get(Generation, clone_id)
@@ -246,7 +270,7 @@ def test_activity_cancels_and_discards_late_results_without_penalty(reel_client,
             break
         time.sleep(0.03)
     assert not jobs(client)
-    assert client.get(path).json()["completed"] == 0
+    assert client.get(f"{path}/status").json()["completed"] == 0
     tick(client)
     assert not jobs(client)
     tick(client, quiet=True)
@@ -264,11 +288,11 @@ def test_invalidation_reordering_downgrade_and_upgrade(reel_client):
     slots[0]["title"] = "Renamed only"
     reordered = update(client, settings, slots=slots[::-1])
     assert reordered.status_code == 200
-    assert client.get(path).json()["completed"] == 1
+    assert client.get(f"{path}/status").json()["completed"] == 1
     slots[0]["prompt"] = "a new portrait of {subject}"
     changed = update(client, reordered.json(), slots=slots)
     assert changed.status_code == 200
-    assert client.get(path).json()["completed"] == 0
+    assert client.get(f"{path}/status").json()["completed"] == 0
     tick(client)
     assert not jobs(client)
     preferences = client.get("/api/preferences").json()
@@ -282,7 +306,7 @@ def test_invalidation_reordering_downgrade_and_upgrade(reel_client):
         ).status_code
         == 200
     )
-    assert client.get(path).json()["expected"] == 2
+    assert client.get(f"{path}/status").json()["expected"] == 2
     preferences = client.get("/api/preferences").json()
     tiers["B"] += tiers.pop("C")
     assert (
@@ -293,7 +317,7 @@ def test_invalidation_reordering_downgrade_and_upgrade(reel_client):
         ).status_code
         == 200
     )
-    assert client.get(path).json()["expected"] == 4
+    assert client.get(f"{path}/status").json()["expected"] == 4
 
 
 def test_revisions_system_account_protection_and_cross_reel_denial(reel_client):
@@ -322,7 +346,17 @@ def test_revisions_system_account_protection_and_cross_reel_denial(reel_client):
         control for control in detail["interface"]["inputs"] if control["type"] == "lora_stack"
     )["items"]
     wrong_path = f"/api/demo-reels/krea2/{loras[1]['lora_identity']}"
-    assert client.get(wrong_path + f"/generations/{first.id}").status_code == 404
+    # Reading an image does not depend on which reel it came from, but retiring it does: an
+    # administrator acts on the reel that owns the entry, and this LoRA's reel does not.
+    assert client.get(f"/api/generations/{first.id}").status_code == 200
+    assert (
+        client.post(
+            wrong_path + "/actions",
+            headers={"X-CSRF-Token": csrf(client)},
+            json={"action": "regenerate", "generation_ids": [first.id]},
+        ).status_code
+        == 404
+    )
     restore_cookie(client, user_cookie)
     assert client.get("/api/admin/demo-reels").status_code == 403
     assert (
@@ -356,7 +390,7 @@ def test_concurrent_admission_and_durable_restart_discard_queued_attempts(reel_c
     client.portal.call(restarted.recover)
     restarted.step()
     assert not jobs(client)
-    assert client.get(path).json()["completed"] == 0
+    assert client.get(f"{path}/status").json()["completed"] == 0
     assert client.get("/api/admin/demo-reels").json()["slots"] == settings["slots"]
     with container.db.session_factory() as session:
         assert all(row.failures == 0 for row in session.scalars(select(DemoReelEntry)))
@@ -389,7 +423,7 @@ def test_foreground_work_requires_five_new_quiet_minutes_and_pause_is_revision_c
     )
     tick(client, quiet=True)
     assert not jobs(client)
-    view = client.get(path).json()
+    view = client.get(f"{path}/status").json()
     assert view["paused"] and view["status"] == "paused"
     assert (
         client.post(
@@ -422,7 +456,7 @@ def test_polling_reads_leave_the_quiet_period_alone_and_reported_input_restarts_
     for _ in range(3):
         assert client.get("/api/preferences").status_code == 200
         assert client.get("/api/generation-activity").status_code == 200
-        assert client.get(path).status_code == 200
+        assert client.get(f"{path}/status").status_code == 200
     assert stamp() == quiet
 
     tick(client, quiet=True)
@@ -492,24 +526,28 @@ def test_compatible_catalog_metadata_preserves_images_but_render_changes_require
         graph["201"]["inputs"]["description"] = "A revised final-image description"
         profile.source_api_json = graph
         session.commit()
-    assert client.get(path).json()["completed"] == 1
+    assert client.get(f"{path}/status").json()["completed"] == 1
     with client.app.state.container.db.session_factory() as session:
         profile = session.get(WorkflowProfile, first.workflow_profile_id)
         graph = copy.deepcopy(profile.source_api_json)
         graph["99"]["inputs"]["changed_render_behavior"] = True
         profile.source_api_json = graph
         session.commit()
-    view = client.get(path).json()
+    view = client.get(f"{path}/status").json()
     assert view["completed"] == 0
     assert any("Rendering workflow changed" in (entry["error"] or "") for entry in view["entries"])
     # An explicit recipe save accepts the changed rendering graph.
     saved = update(client, settings)
     assert saved.status_code == 200, saved.text
-    assert all(entry["state"] == "missing" for entry in client.get(path).json()["entries"])
+    assert all(
+        entry["state"] == "missing" for entry in client.get(f"{path}/status").json()["entries"]
+    )
 
 
-def test_cross_owner_move_rolls_back_files_and_source_on_copy_failure(reel_client, monkeypatch):
-    client, detail, _, _ = reel_client
+def test_a_copy_that_fails_halfway_leaves_the_reel_and_both_galleries_alone(
+    reel_client, monkeypatch
+):
+    client, detail, _, user_cookie = reel_client
     _, path = configure(client, detail)
     tick(client, quiet=True)
     first = jobs(client)[0]
@@ -521,19 +559,22 @@ def test_cross_owner_move_rolls_back_files_and_source_on_copy_failure(reel_clien
         raise OSError("simulated destination failure")
 
     monkeypatch.setattr(GalleryService, "_copy_generation", fail_after_copy)
+    restore_cookie(client, user_cookie)
     with pytest.raises(OSError, match="destination failure"):
         client.post(
-            path + "/actions",
+            "/api/gallery/transfer",
             headers={"X-CSRF-Token": csrf(client)},
-            json={"action": "move", "generation_ids": [first.id], "key": str(uuid4())},
+            json={"operation": "copy", "generation_ids": [first.id], "collection_id": None},
         )
-    assert client.get(path).json()["completed"] == 1
+    # The copy is one act or none: the reel still has the image it was copied from, the account
+    # has no half-written clone, and the files the clone had reached are gone with it.
+    assert client.get(f"{path}/status").json()["completed"] == 1
     assert client.get("/api/generations").json()["items"] == []
     with client.app.state.container.db.session_factory() as session:
         assert len(list(session.scalars(select(Generation)))) == 1
 
 
-def test_strength_and_resolution_invalidation_and_moved_image_survives(reel_client):
+def test_strength_and_resolution_invalidation_and_a_kept_copy_survives(reel_client):
     client, detail, _, _ = reel_client
     settings, path = configure(client, detail)
     tick(client, quiet=True)
@@ -544,7 +585,7 @@ def test_strength_and_resolution_invalidation_and_moved_image_survives(reel_clie
     identity = path.rsplit("/", 1)[1]
     saved = update(client, settings, strengths={"krea2": {identity: 0.5}})
     assert saved.status_code == 200
-    assert client.get(path).json()["completed"] == 0
+    assert client.get(f"{path}/status").json()["completed"] == 0
     with client.app.state.container.db.session_factory() as session:
         changed = [
             entry
@@ -556,15 +597,37 @@ def test_strength_and_resolution_invalidation_and_moved_image_survives(reel_clie
     replacement = jobs(client)[-1]
     assert replacement.effective_controls_json["loras"][0]["strength"] == 0.5
     finish(client, replacement.id)
-    moved = client.post(
-        path + "/actions",
-        headers={"X-CSRF-Token": csrf(client)},
-        json={"action": "move", "generation_ids": [replacement.id], "key": str(uuid4())},
+    # Keeping a reel image is a copy, not a move: the reel goes on showing the image it made,
+    # and the copy belongs to the account that asked for it.
+    folder = client.post(
+        "/api/collections", headers={"X-CSRF-Token": csrf(client)}, json={"name": "Worth keeping"}
     )
-    assert moved.status_code == 200, moved.text
-    assert client.get(path).json()["completed"] == 0
+    assert folder.status_code == 201, folder.text
+    copied = client.post(
+        "/api/gallery/transfer",
+        headers={"X-CSRF-Token": csrf(client)},
+        json={
+            "operation": "copy",
+            "generation_ids": [replacement.id],
+            "collection_id": folder.json()["id"],
+        },
+    )
+    assert copied.status_code == 200, copied.text
+    kept = copied.json()["generation_ids"][0]
+    assert client.get(f"{path}/status").json()["completed"] == 1
+    # Retiring an image from the reel is the reel's own act, and it is the reel that then wants
+    # another picture in the slot it emptied. The copy it had fed keeps its own files.
+    assert (
+        client.post(
+            path + "/actions",
+            headers={"X-CSRF-Token": csrf(client)},
+            json={"action": "delete", "generation_ids": [replacement.id]},
+        ).status_code
+        == 200
+    )
+    assert client.get(f"{path}/status").json()["completed"] == 0
     tick(client)
-    assert client.get(f"/api/generations/{moved.json()['generation_ids'][0]}").status_code == 200
+    assert client.get(f"/api/generations/{kept}").status_code == 200
     settings = saved.json()
     slots = copy.deepcopy(settings["slots"])
     slots[0]["resolutions"] = {"krea2": {"width": 512, "height": 512}}
@@ -587,7 +650,7 @@ def test_shared_download_and_prompt_rerun_create_personal_work_without_changing_
         "Idempotency-Key": str(uuid4()),
     }
     selection = {"generation_ids": [first.id]}
-    archive = client.post(path + "/download", headers=headers, json=selection)
+    archive = client.post("/api/gallery/download", headers=headers, json=selection)
     assert archive.status_code == 200, archive.text
     assert archive.content.startswith(b"PK")
     preview = client.post(path + "/prompt-rerun/preview", headers=headers, json=selection)
@@ -608,7 +671,7 @@ def test_shared_download_and_prompt_rerun_create_personal_work_without_changing_
     rerun = client.post("/api/gallery/prompt-rerun", headers=headers, json=payload)
     assert rerun.status_code == 201, rerun.text
     assert len(rerun.json()["items"]) == 1
-    assert client.get(path).json()["completed"] == 1
+    assert client.get(f"{path}/status").json()["completed"] == 1
     item = rerun.json()["items"][0]["generation"]
     assert client.get(f"/api/generations/{item['id']}").status_code == 200
 
@@ -648,7 +711,7 @@ def test_disabling_a_lora_erases_its_images_and_leaves_the_reel_to_the_others(re
             for stored in (artifact.storage_path, artifact.thumbnail_path)
             if stored
         ]
-    assert files and client.get(path).json()["completed"] == 1
+    assert files and client.get(f"{path}/status").json()["completed"] == 1
 
     answer = switch(client, identity, enabled=False)
     assert answer.status_code == 200, answer.text
@@ -661,7 +724,7 @@ def test_disabling_a_lora_erases_its_images_and_leaves_the_reel_to_the_others(re
     }
 
     # Erased, not hidden: no card, no work, and no file on disk.
-    view = client.get(path).json()
+    view = client.get(f"{path}/status").json()
     assert view["status"] == "off" and view["demo_reel_enabled"] is False
     assert (view["entries"], view["expected"], view["completed"]) == ([], 0, 0)
     with container.db.session_factory() as session:
@@ -680,7 +743,7 @@ def test_disabling_a_lora_erases_its_images_and_leaves_the_reel_to_the_others(re
     for _ in range(3):
         tick(client, quiet=True)
         finish(client, jobs(client)[-1].id)
-    assert client.get(path).json()["entries"] == []
+    assert client.get(f"{path}/status").json()["entries"] == []
     assert jobs(client)
     assert all(
         any(
@@ -699,18 +762,18 @@ def test_rejoining_the_demo_reel_starts_the_lora_over(reel_client):
     identity = path.rsplit("/", 1)[1]
     tick(client, quiet=True)
     finish(client, jobs(client)[0].id)
-    assert client.get(path).json()["completed"] == 1
+    assert client.get(f"{path}/status").json()["completed"] == 1
 
     assert switch(client, identity, enabled=False).status_code == 200
     assert switch(client, identity, enabled=True).json()["demo_reel_enabled"] is True
 
     # Nothing is restored: the reel has the same work to do it had before.
-    view = client.get(path).json()
+    view = client.get(f"{path}/status").json()
     assert view["demo_reel_enabled"] is True and view["completed"] == 0 and view["expected"] == 2
     assert {entry["state"] for entry in view["entries"]} == {"missing"}
     tick(client, quiet=True)
     finish(client, jobs(client)[-1].id)
-    assert client.get(path).json()["completed"] == 1
+    assert client.get(f"{path}/status").json()["completed"] == 1
 
 
 def test_only_an_administrator_may_switch_a_loras_demo_reel(reel_client):
@@ -742,7 +805,7 @@ def test_only_an_administrator_may_switch_a_loras_demo_reel(reel_client):
     assert switch(client, identity, enabled=False).json()["changed"] is True
     again = switch(client, identity, enabled=False)
     assert again.status_code == 200 and again.json()["changed"] is False
-    assert client.get(path).json()["status"] == "off"
+    assert client.get(f"{path}/status").json()["status"] == "off"
 
 
 def test_the_first_slot_of_every_lora_is_filled_before_the_next_slot(reel_client):
@@ -770,7 +833,7 @@ def test_the_first_slot_of_every_lora_is_filled_before_the_next_slot(reel_client
         for lora in ("Alpha", "Beta")
         for checkpoint in graded
     ]
-    view = client.get(path).json()
+    view = client.get(f"{path}/status").json()
     assert view["completed"] == view["expected"] == 4
 
 
@@ -855,13 +918,13 @@ def test_leaving_a_checkpoint_out_removes_the_images_it_had_made(reel_client):
     dropped = jobs(client)[-1]
     assert dropped.checkpoint_id != kept.checkpoint_id
     finish(client, dropped.id)
-    assert client.get(path).json()["completed"] == 2
+    assert client.get(f"{path}/status").json()["completed"] == 2
 
     saved = update(client, settings, qualifying_checkpoint_ids=[kept.checkpoint_id])
     assert saved.status_code == 200, saved.text
     assert developed(client) == {kept.checkpoint_id}
-    view = client.get(path).json()
-    assert [entry["checkpoint_id"] for entry in view["entries"] if entry["generation"]] == [
+    view = client.get(f"{path}/status").json()
+    assert [entry["checkpoint_id"] for entry in view["entries"] if entry["generation_id"]] == [
         kept.checkpoint_id
     ]
     assert view["completed"] == view["expected"] == 1
@@ -887,6 +950,122 @@ def test_an_empty_checkpoint_list_develops_nothing(reel_client):
     assert saved.json()["qualifying_checkpoint_ids"] == []
     assert developed(client) == set()
     assert [row["developing"] for row in rows(client)] == [False, False]
-    assert client.get(path).json()["expected"] == 0
+    assert client.get(f"{path}/status").json()["expected"] == 0
     tick(client, quiet=True)
     assert not [job for job in jobs(client) if job.status == GenerationStatus.QUEUED]
+
+
+def test_a_reel_is_browsed_with_the_gallery_s_own_doors(reel_client):
+    """Every layout a reel can be browsed with reads the reel's rows through its own query.
+
+    None of these doors is reel code: the whole-view selection, the By-checkpoint sections, and
+    the grouped runs each had to learn that the rows in front of them belong to the system
+    account, and each of them decides separately which half of what it reads is the viewer's own.
+    """
+
+    client, detail, admin_cookie, user_cookie = reel_client
+    _, path = configure(client, detail)
+    tick(client, quiet=True)
+    finish(client, jobs(client)[0].id)
+    tick(client, quiet=True)
+    finish(client, jobs(client)[-1].id)
+    collection_id = reel(client, path)["collection_id"]
+    items = client.get(f"/api/gallery/items?collection_id={collection_id}")
+    assert items.status_code == 200, items.text
+    # A reel has no subfolders, so a whole-view selection is exactly the images it holds.
+    # The whole-view door answers with the same set the paged door walks, in its own order.
+    assert sorted(item["id"] for item in items.json()["generations"]) == sorted(
+        item["id"] for item in images(client, collection_id)
+    )
+    assert items.json()["collection_ids"] == []
+    checkpoints = client.get(f"/api/gallery/checkpoints?collection_id={collection_id}")
+    assert checkpoints.status_code == 200, checkpoints.text
+    assert sorted(item["generation_count"] for item in checkpoints.json()) == [1, 1]
+    grouped = client.get(
+        f"/api/gallery/prompt-groups/{images(client, collection_id)[0]['id']}/members"
+        f"?collection_id={collection_id}"
+    )
+    assert grouped.status_code == 200, grouped.text
+    # Both images came from one slot's prompt, so the grouped layout finds one run of two.
+    assert len(grouped.json()["items"]) == 2
+    # Filters are the looking account's own: the same reel is filtered by the ranks that account
+    # graded and the images that account favorited, and its choices are invisible to the other.
+    restore_cookie(client, user_cookie)
+    headers = {"X-CSRF-Token": csrf(client)}
+    # The account looking at the reel has graded nothing, so hiding rank B hides none of these
+    # images for them; the account that graded these checkpoints hides its own rank B.
+    assert len(images(client, collection_id, excluded_checkpoint_ranks="B")) == 2
+    assert images(client, collection_id, favorites_only="true") == []
+    favorite = images(client, collection_id)[0]["id"]
+    assert client.put(f"/api/generations/{favorite}/favorite", headers=headers).status_code == 200
+    assert [item["id"] for item in images(client, collection_id, favorites_only="true")] == [
+        favorite
+    ]
+    restore_cookie(client, admin_cookie)
+    assert images(client, collection_id, favorites_only="true") == []
+    assert len(images(client, collection_id, excluded_checkpoint_ranks="B")) == 1
+
+
+def test_somebody_elses_image_is_not_yours_to_destroy(reel_client):
+    client, detail, _, user_cookie = reel_client
+    _, path = configure(client, detail)
+    tick(client, quiet=True)
+    first = jobs(client)[0]
+    finish(client, first.id)
+    restore_cookie(client, user_cookie)
+    headers = {"X-CSRF-Token": csrf(client)}
+    # Reading a reel is shared; emptying it is not. The personal doors that would take an image
+    # away do not find one that belongs to the system account, and the door that can is behind
+    # the administrator gate.
+    assert (
+        client.post(
+            "/api/gallery/delete", headers=headers, json={"generation_ids": [first.id]}
+        ).status_code
+        == 404
+    )
+    assert (
+        client.post(
+            f"/api/generations/{first.id}/move", headers=headers, json={"collection_id": None}
+        ).status_code
+        == 404
+    )
+    assert (
+        client.post(
+            path + "/actions",
+            headers=headers,
+            json={"action": "pause", "revision": 0},
+        ).status_code
+        == 403
+    )
+    assert client.get(f"{path}/status").json()["completed"] == 1
+
+
+def test_the_reel_index_lists_what_is_being_developed_for_whomever_is_looking(reel_client):
+    client, detail, admin_cookie, user_cookie = reel_client
+    _, path = configure(client, detail)
+    tick(client, quiet=True)
+    finish(client, jobs(client)[0].id)
+    identity = path.rsplit("/", 1)[1]
+    entry = reel(client, path)
+    assert entry["library_key"] == "krea2"
+    assert entry["label"] and entry["subject"]
+    assert entry["image_count"] == 1
+    assert entry["can_manage"] is True
+    # The picture a reel gives its LoRA is served from the library's own address, so a tile and
+    # the LoRA it belongs to can never disagree about what the LoRA looks like.
+    client.app.state.container.demo_reels.thumbnails(force=True)
+    entry = reel(client, path)
+    assert entry["image_url"] is not None
+    assert client.get(entry["image_url"]).status_code == 200
+    restore_cookie(client, user_cookie)
+    # An ordinary account browses the same index and sees that it may not manage it.
+    assert reel(client, path)["can_manage"] is False
+    assert reel(client, path)["image_count"] == 1
+    restore_cookie(client, admin_cookie)
+    # A LoRA taken out of the Demo Reel leaves the index at once, and the address its images
+    # were browsed by empties with them.
+    collection_id = entry["collection_id"]
+    assert switch(client, identity, enabled=False).status_code == 200
+    assert identity not in [item["lora_identity"] for item in client.get("/api/demo-reels").json()]
+    assert images(client, collection_id) == []
+    assert client.get(f"{path}/status").status_code == 200

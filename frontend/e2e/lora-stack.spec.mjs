@@ -79,8 +79,9 @@ test("smaller desktop dialog and thumbnail slider reflow cards without changing 
   await mount(page, { thumbnails: ["a"] });
   await open(page);
   const box = await dialog(page).boundingBox();
-  expect(box.width).toBeCloseTo((1440 - 48) * .75, -1);
-  expect(box.height).toBeCloseTo((1000 - 32) * .75, -1);
+  // A browsing surface sized to the screen it was given, not to the page behind it.
+  expect(box.width).toBeCloseTo(1440 * .9, -1);
+  expect(box.height).toBeCloseTo(1000 * .9, -1);
   const slider = dialog(page).getByRole("slider", { name: "LoRA thumbnail size" });
   const thumbnail = dialog(page).getByRole("button", { name: "Toggle Alpha" });
   await thumbnail.click();
@@ -231,6 +232,13 @@ test("thumbnail selection preserves scrolling and the card menu does not toggle 
 });
 
 async function imageMenu(page, label = "Beta") {
+  // A card menu is dismissed by a click outside it, and one card's menu can lie over the next
+  // card's buttons - so a test reaching for a second menu first puts the first one away. Escape
+  // does that without taking the dialog with it.
+  if (await dialog(page).locator("[data-lora-popover]").count()) {
+    await page.keyboard.press("Escape");
+    await expect(dialog(page).locator("[data-lora-popover]")).toHaveCount(0);
+  }
   await dialog(page).getByRole("button", { name: `Actions for ${label}`, exact: true }).click();
   return dialog(page).locator("[data-lora-popover]");
 }

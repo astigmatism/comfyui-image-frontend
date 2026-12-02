@@ -8,7 +8,7 @@ from sqlalchemy import DateTime, and_, case, func, or_, select
 from sqlalchemy.orm import Session
 
 from ..errors import AppError
-from ..models import Collection, Generation
+from ..models import Generation
 from ..schemas import (
     GalleryFilters,
     GenerationPage,
@@ -25,10 +25,12 @@ from .generations import (
     _summary_projection,
     _summary_row,
 )
+from .shared_reads import generation_visible, resolve_read_owner
 
 
-def group_members(owner_id: str, collection_id: str | None) -> Any:
+def group_members(read_owner_id: str, collection_id: str | None) -> Any:
     """Find runs before applying page/ID filters; never read full prompts here."""
+
     order = (Generation.accepted_at, Generation.id)
     previous = (
         select(
@@ -39,7 +41,7 @@ def group_members(owner_id: str, collection_id: str | None) -> Any:
             func.lag(Generation.id).over(order_by=order).label("previous_id"),
         )
         .where(
-            Generation.owner_id == owner_id,
+            Generation.owner_id == read_owner_id,
             Generation.collection_id == collection_id,
             Generation.pending_delete.is_(False),
         )
@@ -75,11 +77,9 @@ def lookup_groups(
     *,
     filters: GalleryFilters | None = None,
 ) -> list[PromptGroupMembership]:
-    if collection_id is not None and not session.scalar(
-        select(Collection.id).where(Collection.id == collection_id, Collection.owner_id == owner_id)
-    ):
-        raise AppError("not_found", "Collection was not found.", status_code=404)
-    members = group_members(owner_id, collection_id)
+    # Group runs are found in the collection owner's rows, which is the system account for a
+    # shared Demo Reel; the filter's favorites and hidden ranks stay the viewer's.
+    members = group_members(resolve_read_owner(session, owner_id, collection_id), collection_id)
     if filters is not None and filters.filtered:
         # Form runs first: filtering must not merge separate uses of the same prompt.
         members = (
@@ -138,7 +138,8 @@ def member_page(
             "This group exceeds the 500-card selection limit. Select individual cards.",
             status_code=422,
         )
-    members = group_members(owner_id, collection_id)
+    read_owner = resolve_read_owner(session, owner_id, collection_id)
+    members = group_members(read_owner, collection_id)
     statement = (
         select(*_summary_projection())
         .join(members, members.c.id == Generation.id)
@@ -162,7 +163,7 @@ def member_page(
     if selection and len(found) > 500:
         raise AppError("selection_limit", "Select at most 500 cards at a time.", status_code=422)
     rows = [_summary_row(row) for row in found[:limit]]
-    context = service._summary_context(session, owner_id=owner_id, rows=rows)
+    context = service._summary_context(session, owner_id=read_owner, viewer_id=owner_id, rows=rows)
     return GenerationPage(
         items=[service._project_summary(row, context) for row in rows],
         next_cursor=_encode_cursor(rows[-1].accepted_at, rows[-1].id)
@@ -225,7 +226,7 @@ def changes_for_group(
         row.id: row.final_prompt
         for row in session.execute(
             select(Generation.id, Generation.final_prompt).where(
-                Generation.owner_id == owner_id,
+                generation_visible(owner_id),
                 Generation.id.in_([group.id, group.previous_generation_id]),
             )
         ).all()

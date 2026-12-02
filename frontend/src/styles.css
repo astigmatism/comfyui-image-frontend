@@ -1472,7 +1472,10 @@ code {
   grid-auto-columns: 30px;
 }
 
-.card-actions.demo-reel-card-actions .delete-generation-button {
+.card-actions.demo-reel-card-actions .delete-generation-button,
+/* The gallery pins the checkbox into an explicit column of its six-control row; this row is
+   measured by its own controls, so a pinned slot would drop the checkbox out of the row. */
+.card-actions.demo-reel-card-actions .card-select-button {
   grid-column: auto;
   grid-row: auto;
 }
@@ -5627,6 +5630,11 @@ tr:last-child td {
   height: 31px;
   padding: 0;
 }
+/* A tool the current view does not offer is taken out of the row: the row is measured by its
+   own buttons, so hiding one closes the gap rather than leaving a blank to wonder about. */
+.button.low.selection-tool[hidden] {
+  display: none;
+}
 
 .selection-tool svg {
   width: 18px;
@@ -6313,7 +6321,7 @@ button.lm-summary-thumb:hover {
 }
 
 /* LoRA selection and shared library gallery. */
-.lm-dialog { width: min(1380px, calc(75vw - 36px)); min-width: min(760px, calc(100vw - 48px)); height: calc(75dvh - 24px); min-height: min(560px, calc(100dvh - 32px)); max-width: calc(100vw - 48px); max-height: calc(100dvh - 32px); padding: 0; overflow: hidden; }
+.lm-dialog { width: min(1900px, 90vw); min-width: min(760px, calc(100vw - 48px)); height: min(1400px, 90dvh); min-height: min(560px, calc(100dvh - 32px)); max-width: calc(100vw - 48px); max-height: calc(100dvh - 32px); padding: 0; overflow: hidden; }
 .lm-dialog-frame { --lm-minimal-size: max(220px, calc(var(--lm-card-size, 260px) / 2)); position: relative; display: flex; flex-direction: column; height: 100%; min-width: 0; }
 .lm-dialog-header, .lm-dialog-footer, .lm-order-bar { flex: 0 0 auto; }
 .lm-dialog-header { gap: 16px; flex-wrap: wrap; }
@@ -6445,9 +6453,6 @@ button.lm-summary-thumb:hover {
   .lm-dialog { width: 100vw; min-width: 0; height: 100dvh; min-height: 0; max-width: 100vw; max-height: 100dvh; border: 0; border-radius: 0; }
   .lm-dialog-header { padding: 12px; flex-wrap: wrap; }
   .lm-dialog-header > .lm-header-actions { order: 2; gap: 6px; }
-  /* The reel's size control yields to its icon buttons exactly as the family picker
-     two lines above does, so a phone keeps Close reachable on the title's row. */
-  .demo-reel-header .lm-scale-control { order: 3; }
   .lm-family-picker { order: 3; flex-basis: 100%; max-width: none; }
   .lm-order-bar { padding: 10px 12px; gap: 8px; flex-wrap: wrap; }
   .lm-order-label { flex-basis: 100%; }
@@ -7373,25 +7378,11 @@ button.lm-summary-thumb:hover {
   }
 }
 
-/* Shared, system-owned Demo Reels live above the picker without altering its draft. */
-.demo-reel-dialog, .demo-reel-settings-dialog { width: min(1450px, 96vw); height: min(1000px, 94dvh); max-width: 96vw; max-height: 94dvh; padding: 0; }
-.demo-reel-settings-dialog { width: min(940px, 96vw); }
-.demo-reel-frame, .demo-reel-settings-frame { display: flex; flex-direction: column; height: 100%; min-height: 0; }
-/* The reel's grid is the main viewport's grouped gallery: the same scroller, the
-   same card column width, the same group header and grid gap. Slots borrow the
-   prompt-group classes, so a slot reads as a wall of images rather than a table
-   with a caption underneath every picture.
-   The dialog's Thumbnail size slider scales that width from within the dialog: it
-   multiplies this browser's gallery card width, so its 100% is exactly what the
-   main viewport shows. The floor is the narrowest card the gallery's own scale
-   produces, so the smallest step can never outrun the card design. */
+/* The settings dialog is the only Demo Reel surface that is a dialog: browsing a reel is a
+   view of the collection the reel owns, and it borrows the gallery's own sizes. */
+.demo-reel-settings-dialog { width: min(940px, 96vw); height: min(1000px, 94dvh); max-width: 96vw; max-height: 94dvh; padding: 0; }
+.demo-reel-settings-frame { display: flex; flex-direction: column; height: 100%; min-height: 0; }
 .demo-reel-content { flex: 1; min-height: 0; overflow: auto; padding: 1.2rem; }
-.demo-reel-dialog .demo-reel-content { --gallery-card-min: max(170px, calc(var(--gallery-scale-card, 420px) * var(--demo-reel-card-scale, 1))); padding: var(--space-4); background: radial-gradient(circle at 50% -15%, rgb(43 70 104 / 12%), transparent 34%), var(--bg); scrollbar-color: #3a4d63 transparent; scrollbar-width: thin; }
-.demo-reel-sentinel { margin-top: 18px; }
-/* The header names the slot, draws the rule, and counts its images; the prompt a
-   person can already read in the settings travels as a tooltip instead of text. */
-.demo-reel-slot-copy { min-width: 0; max-width: min(100%, 60ch); overflow: hidden; color: #e0e8f2; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
-.status-error { color: #f0a8ae; }
 .demo-reel-slots { display: grid; gap: 14px; margin: 0; padding: 0; list-style: none; }
 /* The settings dialog is a list of prompt slots first and one collapsible section
    per model family second. Slot and family headers borrow the LoRA dialog's group
@@ -7578,10 +7569,38 @@ button.lm-summary-thumb:hover {
 }
 .demo-reel-settings-frame .dialog-actions { flex-wrap: wrap; }
 .demo-reel-settings-frame .dialog-actions > span { flex: 1 1 26ch; min-width: 0; text-align: left; font-size: .72rem; line-height: 1.4; }
-.demo-reel-transfer-dialog { width: min(520px, 92vw); }
 @media (max-width: 600px) {
-  .demo-reel-dialog, .demo-reel-settings-dialog { width: 100vw; max-width: 100vw; height: 100dvh; max-height: 100dvh; margin: 0; border-radius: 0; }
+  /* The settings dialog is a form rather than a wall of cards, so on a phone it is the whole
+     screen; a reel's images never needed this, they are the gallery. */
+  .demo-reel-settings-dialog { width: 100vw; max-width: 100vw; height: 100dvh; max-height: 100dvh; margin: 0; border-radius: 0; }
   .demo-reel-content { padding: .8rem; }
-  /* The reel's scroller tightens exactly as the main viewport's does. */
-  .demo-reel-dialog .demo-reel-content { padding: 10px; }
 }
+
+/* The reel views: an index of LoRAs, and the status strip above a reel's images. Both live in
+   the main viewport, so they are sized by the same things the gallery is - the tiles borrow the
+   collection grid's column rules, and the strip is one band above the grid rather than a panel. */
+.demo-reels-launch-button { flex: 0 0 auto; }
+.demo-reel-status { display: grid; gap: 6px; align-content: start; margin: 0 0 var(--space-4); padding: 10px 12px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface-1); font-size: .78rem; color: var(--text-soft); }
+.demo-reel-status[hidden] { display: none; }
+.demo-reel-status-summary { margin: 0; color: var(--text); font-weight: 650; overflow-wrap: anywhere; }
+.demo-reel-status-message, .demo-reel-status-note { margin: 0; overflow-wrap: anywhere; }
+.demo-reel-status-note { color: var(--muted); font-style: italic; }
+.demo-reel-status-entries { display: grid; gap: 2px; margin: 0; padding: 0; list-style: none; overflow-wrap: anywhere; }
+.demo-reel-status-ellipsis { color: var(--muted); }
+.demo-reel-status-action { min-height: 28px; padding: 0 10px; font-size: .74rem; justify-self: start; }
+.demo-reel-index-heading { grid-column: 1 / -1; margin: 0 0 var(--space-4); }
+.demo-reel-index-heading h2 { margin: 0; font-size: 1.1rem; }
+.demo-reel-index-heading p { margin: 4px 0 0; color: var(--text-soft); font-size: .8rem; }
+.demo-reel-grid { align-items: stretch; }
+.demo-reel-tile { display: flex; min-width: 0; }
+.demo-reel-tile-open { display: flex; flex-direction: column; gap: 6px; width: 100%; min-width: 0; margin: 0; padding: 0; border: 0; background: transparent; color: inherit; cursor: pointer; text-align: left; }
+.demo-reel-tile-preview { position: relative; display: grid; aspect-ratio: 1 / 1; overflow: hidden; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface-2); }
+.demo-reel-tile-preview img { width: 100%; height: 100%; object-fit: cover; }
+/* A LoRA without a picture still has a name, and a name has a first letter. */
+.demo-reel-tile-letter { display: grid; place-items: center; color: var(--muted); font-size: 2.4rem; font-weight: 700; }
+.demo-reel-tile-caption { display: grid; gap: 2px; min-width: 0; }
+.demo-reel-tile-name, .demo-reel-tile-subject { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.demo-reel-tile-name { color: var(--text); font-weight: 650; }
+.demo-reel-tile-subject { color: var(--text-soft); font-size: .76rem; }
+.demo-reel-tile-count { color: var(--muted); font-size: .74rem; }
+.demo-reel-tile-open:hover .demo-reel-tile-preview, .demo-reel-tile-open:focus-visible .demo-reel-tile-preview { border-color: var(--border-strong); }

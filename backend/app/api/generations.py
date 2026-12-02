@@ -4,7 +4,6 @@ from typing import Annotated, Any
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query, Request, Response, status
-from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from ..blocking import run_blocking
@@ -18,7 +17,7 @@ from ..dependencies import (
 )
 from ..errors import AppError
 from ..file_response import StoredFileResponse as FileResponse
-from ..models import Artifact, User
+from ..models import User
 from ..schemas import (
     ComfyUIPushRequest,
     ComfyUIPushResult,
@@ -36,6 +35,7 @@ from ..schemas import (
 )
 from ..services import comfyui_push, submissions
 from ..services.generation_activity import activity_snapshot
+from ..services.shared_reads import artifact_readable, generation_readable
 from .gallery_filters import gallery_filters
 
 router = APIRouter(prefix="/api", tags=["generations"])
@@ -172,7 +172,7 @@ def get_generation(
     context: Annotated[AuthContext, Depends(require_ready_user)],
 ) -> GenerationDetail:
     service = get_container(request).generations
-    generation = service.get_owned(session, context.user.id, generation_id)
+    generation = generation_readable(session, context.user.id, generation_id)
     return service.detail(session, generation)
 
 
@@ -185,7 +185,7 @@ def recall_generation(
     context: Annotated[AuthContext, Depends(require_ready_user)],
 ) -> RecallResponse:
     service = get_container(request).generations
-    generation = service.get_owned(session, context.user.id, generation_id)
+    generation = generation_readable(session, context.user.id, generation_id)
     return service.recall(session, generation)
 
 
@@ -231,14 +231,7 @@ def artifact_content(
     session: Annotated[Session, Depends(get_db, scope="function")],
     context: Annotated[AuthContext, Depends(require_ready_user)],
 ) -> FileResponse:
-    artifact = session.scalar(
-        select(Artifact).where(
-            Artifact.id == artifact_id,
-            Artifact.owner_id == context.user.id,
-        )
-    )
-    if artifact is None:
-        raise AppError("not_found", "Artifact was not found.", status_code=404)
+    artifact = artifact_readable(session, context.user.id, artifact_id)
     path = get_container(request).assets.open(artifact.storage_path)
     media_type = artifact.mime_type
     session.close()
@@ -260,13 +253,8 @@ def artifact_thumbnail(
     session: Annotated[Session, Depends(get_db, scope="function")],
     context: Annotated[AuthContext, Depends(require_ready_user)],
 ) -> FileResponse:
-    artifact = session.scalar(
-        select(Artifact).where(
-            Artifact.id == artifact_id,
-            Artifact.owner_id == context.user.id,
-        )
-    )
-    if artifact is None or not artifact.thumbnail_path:
+    artifact = artifact_readable(session, context.user.id, artifact_id)
+    if not artifact.thumbnail_path:
         raise AppError("not_found", "Thumbnail was not found.", status_code=404)
     path = get_container(request).assets.open(artifact.thumbnail_path)
     session.close()

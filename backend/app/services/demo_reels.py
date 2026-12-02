@@ -9,6 +9,7 @@ import json
 import logging
 import secrets
 import time
+from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from functools import partial
@@ -29,7 +30,6 @@ from ..models import (
     AutoGeneration,
     Collection,
     ExpectationCheck,
-    Favorite,
     Generation,
     GenerationPreparation,
     GenerationStatus,
@@ -46,8 +46,10 @@ from ..models import (
 from ..schemas import GenerationCreate, SourceRevision
 from .demo_reel_activity import IDLE_SECONDS, SYSTEM_OWNER_ID, record_activity
 from .lora_groups import grouping
+from .lora_images import image_url, image_version, library_rows
 from .lora_library import Library, LibraryMember, catalog_identities, libraries, library_key
 from .lora_thumbnails import refresh as refresh_thumbnails
+from .shared_reads import reel_collection_ids
 from .user_state import lock_user_state
 
 if TYPE_CHECKING:
@@ -65,6 +67,33 @@ def digest(value: Any) -> str:
     return hashlib.sha256(
         json.dumps(value, sort_keys=True, separators=(",", ":")).encode()
     ).hexdigest()
+
+
+def reel_state(
+    *,
+    disabled: bool,
+    paused: bool,
+    states: Iterable[str],
+    rating_unavailable: bool,
+) -> str:
+    """One word for what a reel is doing, read the same way by its gallery and its strip."""
+
+    found = list(states)
+    if rating_unavailable and not paused:
+        return "blocked"
+    if disabled:
+        return "off"
+    if paused:
+        return "paused"
+    if "running" in found:
+        return "generating"
+    if "blocked" in found:
+        return "blocked"
+    if "failed" in found:
+        return "failed"
+    if found and all(state == "ready" for state in found):
+        return "complete"
+    return "waiting"
 
 
 def aware(value: datetime) -> datetime:
@@ -1008,19 +1037,7 @@ class DemoReelService:
 
         lock_user_state(session)
         config = self.config(session)
-        library = self._libraries(session).get(library_key)
-        item = (
-            next(
-                (
-                    item
-                    for item in library.canonical
-                    if catalog_identities([item]).get(item["id"]) == identity
-                ),
-                None,
-            )
-            if library
-            else None
-        )
+        item = self._catalog_item(session, library_key, identity)
         if item is None:
             raise AppError("not_found", "LoRA was not found.", status_code=404)
         reel = self._reel(session, library_key, identity, item["label"])
@@ -1059,11 +1076,12 @@ class DemoReelService:
         config = self.config(session)
         owner = session.get(User, config.rating_user_id) if config.rating_user_id else None
         catalogs = self._libraries(session)
-        counts = dict(
-            session.execute(
+        counts: dict[str, int] = {
+            str(state): int(count)
+            for state, count in session.execute(
                 select(DemoReelEntry.state, func.count()).group_by(DemoReelEntry.state)
-            ).all()
-        )
+            )
+        }
         disabled_reels = int(
             session.scalar(select(func.count()).select_from(DemoReel).where(DemoReel.disabled)) or 0
         )
@@ -1101,31 +1119,101 @@ class DemoReelService:
             ],
         }
 
-    def view(
-        self,
-        session: Session,
-        viewer_id: str,
-        library_key: str,
-        identity: str,
-        *,
-        offset: int = 0,
-        limit: int = 60,
+    def _catalog_item(
+        self, session: Session, library_key: str, identity: str
+    ) -> dict[str, Any] | None:
+        """The published library entry a reel belongs to, or None once its LoRA is gone."""
+
+        library = self._libraries(session).get(library_key)
+        if library is None:
+            return None
+        identities = catalog_identities(library.canonical)
+        return next(
+            (item for item in library.canonical if identities.get(str(item["id"])) == identity),
+            None,
+        )
+
+    def index(self, session: Session, viewer_id: str) -> list[dict[str, Any]]:
+        """Every LoRA with a Demo Reel, with what a browser needs to open one.
+
+        A reel's own collection is its address: the main gallery reads it the way it reads a
+        personal folder, so this only names the LoRA, points at that collection, and shows the
+        picture the reel already supplies for it. A LoRA published by two libraries is listed
+        twice, because each library develops its own reel for it.
+        """
+
+        reels = {
+            (reel.library_key, reel.lora_identity): reel
+            for reel in session.scalars(select(DemoReel).where(DemoReel.disabled.is_(False)))
+        }
+        if not reels:
+            return []
+        viewer = session.get(User, viewer_id)
+        admin = viewer is not None and viewer.role == UserRole.ADMIN
+        counts = {
+            str(collection_id): int(count)
+            for collection_id, count in session.execute(
+                select(Generation.collection_id, func.count())
+                .where(
+                    Generation.collection_id.in_(reel_collection_ids()),
+                    Generation.pending_delete.is_(False),
+                )
+                .group_by(Generation.collection_id)
+            )
+        }
+        secret = self.container.settings.session_secret.get_secret_value()
+        pictures = library_rows(session, [identity for _, identity in reels])
+        entries: list[dict[str, Any]] = []
+        for key, library in self._libraries(session).items():
+            identities = catalog_identities(library.canonical)
+            for item in library.canonical:
+                identity = identities.get(str(item["id"]))
+                if identity is None:
+                    continue
+                reel = reels.get((key, identity))
+                if reel is None:
+                    continue
+                picture = pictures.get(identity)
+                entries.append(
+                    {
+                        "library_key": key,
+                        "library_label": library.label,
+                        "lora_identity": identity,
+                        "label": str(item["label"]),
+                        "subject": str(item.get("trigger_word") or item["label"]),
+                        "collection_id": reel.collection_id,
+                        "image_count": counts.get(reel.collection_id, 0),
+                        "image_url": (
+                            image_url(identity, image_version(secret, identity, picture.revision))
+                            if picture is not None and picture.storage_path
+                            else None
+                        ),
+                        "can_manage": admin,
+                    }
+                )
+        return sorted(
+            entries,
+            key=lambda entry: (
+                entry["library_label"].casefold(),
+                entry["label"].casefold(),
+                entry["lora_identity"],
+            ),
+        )
+
+    def status(
+        self, session: Session, viewer_id: str, library_key: str, identity: str
     ) -> dict[str, Any]:
+        """What the strip above a reel's images says about the reel.
+
+        The images themselves come from the gallery's own paged read of the reel's collection.
+        What an image cannot show lives here: how many pictures the reel still owes, the slot and
+        checkpoint behind each missing one, and the revision an administrator needs to pause or
+        resume the worker without opening the settings.
+        """
+
         lock_user_state(session)
         config = self.config(session)
-        library = self._libraries(session).get(library_key)
-        item = (
-            next(
-                (
-                    item
-                    for item in library.canonical
-                    if catalog_identities([item]).get(item["id"]) == identity
-                ),
-                None,
-            )
-            if library
-            else None
-        )
+        item = self._catalog_item(session, library_key, identity)
         if item is None:
             raise AppError("not_found", "LoRA was not found.", status_code=404)
         reel = self._reel(session, library_key, identity, item["label"])
@@ -1136,88 +1224,48 @@ class DemoReelService:
                 select(DemoReelEntry).where(DemoReelEntry.reel_id == reel.id)
             )
         }
-        viewer = session.get(User, viewer_id)
-        admin = viewer is not None and viewer.role == UserRole.ADMIN
-        entries = []
-        page_index = 0
-        for candidate in candidates:
-            if candidate.reel.id != reel.id:
-                continue
-            row = rows[candidate.slot["id"], candidate.checkpoint_id]
-            in_page = offset <= page_index < offset + limit
-            page_index += 1
-            generation = (
-                session.get(Generation, row.generation_id)
-                if row.generation_id and in_page
-                else None
-            )
-            summary = None
-            if row.state == "ready" and generation and not generation.pending_delete:
-                summary = self.container.generations.summary(session, generation).model_dump(
-                    mode="json"
-                )
-                summary["is_favorite"] = (
-                    session.scalar(
-                        select(Favorite.id).where(
-                            Favorite.owner_id == viewer_id, Favorite.generation_id == generation.id
-                        )
-                    )
-                    is not None
-                )
-                summary["collection_id"] = None
-                summary["demo_reel"] = {
-                    "library_key": library_key,
-                    "lora_identity": identity,
-                    "slot_id": candidate.slot["id"],
-                    "can_manage": admin,
-                }
-            entries.append(
-                {
-                    "id": row.id,
-                    "slot_id": row.slot_id,
-                    "checkpoint_id": row.checkpoint_id,
-                    "checkpoint_label": candidate.checkpoint_label,
-                    "state": row.state,
-                    "error": row.error,
-                    "generation": summary,
-                }
-            )
-        complete = sum(entry["state"] == "ready" for entry in entries)
-        status = (
-            "off"
-            if reel.disabled
-            else "paused"
-            if config.paused
-            else "generating"
-            if any(entry["state"] == "running" for entry in entries)
-            else "blocked"
-            if any(entry["state"] == "blocked" for entry in entries)
-            else "failed"
-            if any(entry["state"] == "failed" for entry in entries)
-            else "complete"
-            if entries and complete == len(entries)
-            else "waiting"
-        )
+        # Slot-major order, the order the worker produces in, so reading the list top to bottom
+        # reads as "what is it working on now, and what is it waiting for".
+        entries = [
+            {
+                "slot_id": candidate.slot["id"],
+                "checkpoint_id": candidate.checkpoint_id,
+                "checkpoint_label": candidate.checkpoint_label,
+                "state": (row.state if row is not None else "missing"),
+                "error": row.error if row is not None else None,
+                "generation_id": row.generation_id if row is not None else None,
+            }
+            for candidate in candidates
+            if candidate.reel.id == reel.id
+            for row in [rows.get((candidate.slot["id"], candidate.checkpoint_id))]
+        ]
+        states = [entry["state"] for entry in entries]
         rating_owner = session.get(User, config.rating_user_id) if config.rating_user_id else None
         rating_unavailable = bool(config.slots) and (
             rating_owner is None or rating_owner.state != UserState.ACTIVE
         )
-        if rating_unavailable and not config.paused:
-            status = "blocked"
+        viewer = session.get(User, viewer_id)
+        admin = viewer is not None and viewer.role == UserRole.ADMIN
         result = {
             "library_key": library_key,
             "lora_identity": identity,
             "label": item["label"],
             "subject": item.get("trigger_word") or item["label"],
+            "collection_id": reel.collection_id,
             "slots": config.slots,
             "entries": entries,
-            "completed": complete,
-            "expected": len(entries),
-            "status": status,
-            "demo_reel_enabled": not reel.disabled,
-            "can_manage": admin,
+            "status": reel_state(
+                disabled=reel.disabled,
+                paused=config.paused,
+                states=states,
+                rating_unavailable=rating_unavailable,
+            ),
+            "completed": sum(state == "ready" for state in states),
+            "expected": len(states),
             "paused": config.paused,
             "revision": config.revision,
+            "demo_reel_enabled": not reel.disabled,
+            "can_manage": admin,
             "rating_username": rating_owner.username if rating_owner else None,
             "message": "Rating account unavailable. Select an active account in Demo Reel settings."
             if rating_unavailable

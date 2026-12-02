@@ -46,6 +46,7 @@ from ..schemas import (
 from .collections import MAX_COLLECTION_DEPTH, CollectionService
 from .gallery_filters import checkpoint_group_expression, gallery_filter_predicate
 from .generations import GenerationService
+from .shared_reads import artifact_visible, generation_visible, resolve_read_owner
 
 logger = logging.getLogger(__name__)
 
@@ -122,8 +123,9 @@ class GalleryService:
     def view_items(
         self, session: Session, owner_id: str, scope: GallerySelectionScope
     ) -> GalleryViewItems:
-        if scope.collection_id is not None:
-            self.collections.get_owned(session, owner_id, scope.collection_id)
+        # A view reads the rows of whoever owns its collection, which for a shared Demo Reel is
+        # the system account. Its favorites and hidden ranks stay the viewer's own.
+        read_owner = resolve_read_owner(session, owner_id, scope.collection_id)
         favorite = (
             select(Favorite.id)
             .where(Favorite.owner_id == owner_id, Favorite.generation_id == Generation.id)
@@ -132,7 +134,7 @@ class GalleryService:
         image_count = (
             select(func.count(Artifact.id))
             .where(
-                Artifact.owner_id == owner_id,
+                Artifact.owner_id == read_owner,
                 Artifact.generation_id == Generation.id,
                 Artifact.kind == "image",
             )
@@ -146,7 +148,7 @@ class GalleryService:
             image_count.label("image_count"),
             favorite.label("is_favorite"),
         ).where(
-            Generation.owner_id == owner_id,
+            Generation.owner_id == read_owner,
             Generation.collection_id == scope.collection_id,
             Generation.pending_delete.is_(False),
         )
@@ -178,13 +180,12 @@ class GalleryService:
         states how much of that checkpoint the browser has actually loaded, and a whole-checkpoint
         selection can be offered before any of it is on screen.
         """
-        if scope.collection_id is not None:
-            self.collections.get_owned(session, owner_id, scope.collection_id)
+        read_owner = resolve_read_owner(session, owner_id, scope.collection_id)
         group = checkpoint_group_expression().label("checkpoint_key")
         rows = session.execute(
             select(group, func.count().label("generation_count"))
             .where(
-                Generation.owner_id == owner_id,
+                Generation.owner_id == read_owner,
                 Generation.collection_id == scope.collection_id,
                 Generation.pending_delete.is_(False),
             )
@@ -195,19 +196,29 @@ class GalleryService:
         return [GalleryCheckpointCount.model_validate(row) for row in rows]
 
     def _selected_items(
-        self, session: Session, owner_id: str, payload: GallerySelection
+        self, session: Session, owner_id: str, payload: GallerySelection, *, allow_shared: bool
     ) -> tuple[list[Generation], list[Collection]]:
         # Validate the entire selection before mutation, in bounded SQL batches.
+        #
+        # `allow_shared` widens generation lookup to the images of a shared Demo Reel, which the
+        # account may favorite, download, or copy without owning. Folders are never shared, so a
+        # selected folder stays a personal one either way, and a shared image can never be moved
+        # or deleted by a personal action.
+        owned_visibility = (
+            generation_visible(owner_id) if allow_shared else (Generation.owner_id == owner_id)
+        )
+
         def owned_items[Item: (Generation, Collection)](
             model: type[Item], ids: list[str]
         ) -> list[Item]:
             result: list[Item] = []
+            condition = (
+                owned_visibility
+                if allow_shared and model is Generation
+                else model.owner_id == owner_id
+            )
             for batch in _batched(ids):
-                rows = list(
-                    session.scalars(
-                        select(model).where(model.owner_id == owner_id, model.id.in_(batch))
-                    )
-                )
+                rows = list(session.scalars(select(model).where(condition, model.id.in_(batch))))
                 if len(rows) != len(batch):
                     raise AppError("not_found", "A selected item was not found.", status_code=404)
                 result.extend(rows)
@@ -221,8 +232,7 @@ class GalleryService:
         collections = owned_items(Collection, payload.collection_ids)
         if payload.scope is not None:
             scope = payload.scope
-            if scope.collection_id is not None:
-                self.collections.get_owned(session, owner_id, scope.collection_id)
+            resolve_read_owner(session, owner_id, scope.collection_id)
             changed = any(
                 item.collection_id != scope.collection_id or item.pending_delete
                 for item in generations
@@ -236,7 +246,7 @@ class GalleryService:
                     matched = set(
                         session.scalars(
                             select(Generation.id).where(
-                                Generation.owner_id == owner_id,
+                                owned_visibility,
                                 Generation.id.in_(batch),
                                 predicate,
                             )
@@ -252,10 +262,19 @@ class GalleryService:
                 )
         return generations, collections
 
-    def selection(self, session: Session, owner_id: str, payload: GallerySelection) -> Selection:
+    def selection(
+        self,
+        session: Session,
+        owner_id: str,
+        payload: GallerySelection,
+        *,
+        allow_shared: bool = False,
+    ) -> Selection:
         # Resolve every explicitly selected ID before making any change. A selected
         # folder subsumes descendants, including separately selected favorite cards.
-        generations, collections = self._selected_items(session, owner_id, payload)
+        generations, collections = self._selected_items(
+            session, owner_id, payload, allow_shared=allow_shared
+        )
         levels = {
             item.id: self.collections._subtree_levels(session, owner_id=owner_id, root_id=item.id)
             for item in collections
@@ -275,7 +294,8 @@ class GalleryService:
     ) -> GallerySelection:
         # Favorites bookmark the explicitly selected cards, including a child
         # selected alongside its parent. They do not recurse into folder contents.
-        self._selected_items(session, owner_id, payload)
+        # A shared Demo Reel image can be favorited too: the favorite is the viewer's own.
+        generations, _ = self._selected_items(session, owner_id, payload, allow_shared=True)
         for attempt in range(2):
             additions: list[Favorite | CollectionFavorite] = []
             for model, column, ids in (
@@ -297,6 +317,9 @@ class GalleryService:
             session.add_all(additions)
             try:
                 session.commit()
+                # Favoriting a Demo Reel image can decide which image that LoRA shows in the
+                # library, so settle the shared picture rather than waiting for the idle sweep.
+                self.generations._settle_reel_pictures(session, generations)
                 return payload
             except IntegrityError:
                 session.rollback()
@@ -316,7 +339,7 @@ class GalleryService:
     def _download_manifest(
         self, session: Session, owner_id: str, payload: GallerySelection
     ) -> tuple[list[tuple[str, str]], int]:
-        chosen = self.selection(session, owner_id, payload)
+        chosen = self.selection(session, owner_id, payload, allow_shared=True)
         contents = [
             item
             for batch in _batched(chosen.subtree_ids)
@@ -334,7 +357,7 @@ class GalleryService:
             for item in session.scalars(
                 select(Artifact)
                 .where(
-                    Artifact.owner_id == owner_id,
+                    artifact_visible(owner_id),
                     Artifact.generation_id.in_(batch),
                     Artifact.kind == "image",
                 )
@@ -441,7 +464,12 @@ class GalleryService:
     def transfer(
         self, session: Session, *, owner_id: str, payload: GalleryTransfer
     ) -> GalleryTransferResult:
-        chosen = self.selection(session, owner_id, payload)
+        # Copying a shared Demo Reel image into the account's own collection is a personal
+        # result, so it is allowed; moving shared content would move somebody else's property,
+        # and a move therefore keeps the strict lookup that simply does not find it.
+        chosen = self.selection(
+            session, owner_id, payload, allow_shared=payload.operation == "copy"
+        )
         destination = (
             self.collections.get_owned(session, owner_id, payload.collection_id)
             if payload.collection_id is not None
@@ -562,6 +590,9 @@ class GalleryService:
                         source_generation.collection_id or "", payload.collection_id
                     ),
                     created_paths,
+                    # The copy is always the requester's own, including a copy of a shared
+                    # Demo Reel image, whose original belongs to the system account.
+                    owner_id=owner_id,
                 )
                 generation_ids.append(clone_id)
             session.commit()

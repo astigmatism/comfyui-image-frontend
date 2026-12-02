@@ -4,6 +4,9 @@ import { icon } from "./icons.mjs";
 import { collectionSubtree, collectionTreeRows, escapeHtml } from "./lib.mjs";
 import { favoritesMode, galleryFilterActive, galleryFilterSignature, galleryGenerationMatches, galleryViewChecked, galleryViewKeys, galleryViewParameters, galleryViewScope } from "./gallery-view.mjs";
 import { checkpointInventoryUrl, checkpointSelectionScope } from "./gallery-checkpoints.mjs";
+// The selection toolbar has to know what a Demo Reel forbids, and that rule belongs to the
+// feature rather than being guessed here: a reel's images are the appliance's, not the viewer's.
+import { demoReelRerunScope, demoReelToolbarTools } from "./demo-reels.mjs";
 
 const terminal = new Set(["succeeded", "cancelled_with_artifacts", "cancelled_without_artifacts", "failed_with_artifacts", "failed_without_artifacts", "interrupted"]);
 const plural = (count, word) => `${count} ${word}${count === 1 ? "" : "s"}`;
@@ -40,13 +43,15 @@ export function selectionPlan(keys, state) {
   };
 }
 
-export function transferDialogMarkup(plan, collections, currentCollectionId) {
+export function transferDialogMarkup(plan, collections, currentCollectionId, { copyOnly = false } = {}) {
   const chosen = plan.covered.has(currentCollectionId) ? null : currentCollectionId;
   const options = [{ collection: { id: "", name: "Home" }, depth: 0 }, ...collectionTreeRows(collections)];
   return `<div class="dialog-frame">
     <header class="dialog-header"><div><h2>Move or copy</h2><p>${escapeHtml(plan.summary)}</p></div><button type="button" class="icon-button" data-bulk-action="close" aria-label="Close">×</button></header>
     <div class="move-dialog-content">
-      <p class="help-text">Choose a destination. Copy keeps the originals in their current location.</p>
+      <p class="help-text">${copyOnly
+        ? "Choose one of your own collections. The images stay where they are and you get a copy."
+        : "Choose a destination. Copy keeps the originals in their current location."}</p>
       <div class="transfer-destinations" role="radiogroup" aria-label="Destination collection">${options.map(({ collection, depth }) => {
         const blocked = plan.covered.has(collection.id);
         return `<label class="move-option${blocked ? " destination-unavailable" : ""}" style="--collection-depth: ${depth}"><input type="radio" name="bulk_collection_id" value="${escapeHtml(collection.id)}" ${blocked ? "disabled" : ""} ${collection.id === (chosen || "") ? "checked" : ""} /><span>${escapeHtml(collection.name)}${blocked ? '<small>Inside the selection</small>' : collection.id === (currentCollectionId || "") ? '<small>Current location</small>' : ""}</span></label>`;
@@ -55,7 +60,7 @@ export function transferDialogMarkup(plan, collections, currentCollectionId) {
       <p class="help-text" data-transfer-help></p>
       <p class="field-error" data-operation-error role="alert"></p>
     </div>
-    <footer class="dialog-actions"><button type="button" class="button secondary" data-bulk-action="close">Cancel</button><div class="transfer-commit-actions"><button type="button" class="button secondary" data-bulk-action="copy">Copy here</button><button type="button" class="button primary" data-bulk-action="move">Move here</button></div></footer>
+    <footer class="dialog-actions"><button type="button" class="button secondary" data-bulk-action="close">Cancel</button><div class="transfer-commit-actions"><button type="button" class="button ${copyOnly ? "primary" : "secondary"}" data-bulk-action="copy">Copy here</button>${copyOnly ? "" : '<button type="button" class="button primary" data-bulk-action="move">Move here</button>'}</div></footer>
   </div>`;
 }
 
@@ -285,6 +290,7 @@ export function bindGallerySelection(root, { getState, refresh, notify, openReru
     if (!host) return;
     const focused = host.contains(document.activeElement) ? document.activeElement : null;
     const plan = selectionPlan(selected, selectionState());
+    const tools = demoReelToolbarTools(state.reel);
     const classic = state.galleryLayout === "classic";
     const all = classic ? galleryViewChecked(inventory, selected) === "true" : visibleCards.length > 0 && visibleCards.every((card) => selected.has(keyFor(card)));
     // Keep buttons connected through pointer presses and focus-driven refreshes.
@@ -323,12 +329,22 @@ export function bindGallerySelection(root, { getState, refresh, notify, openReru
     button("favorite", !plan.favorites.count || plan.favorites.allFavorited || busy,
       plan.favorites.allFavorited ? "All selected items are already favorites" : "Add selected image and folder cards to Favorites");
     button("download", !plan.downloadable || busy);
+    // A reel is not a folder the viewer can put things in or take things out of, so the toolbar
+    // stops offering the tools that would ask it to: pushing into ComfyUI, moving, deleting.
+    // "Move or copy" stays, because copying a shared image into one's own collection is exactly
+    // what a viewer may do with it - it just stops being half of the sentence.
+    const hide = (action, allowed) => {
+      const node = host.querySelector(`[data-bulk-action="${action}"]`);
+      if (node) node.hidden = !allowed;
+    };
+    hide("push-comfyui", tools.push);
+    hide("delete", tools.remove);
     button("push-comfyui", !plan.downloadable || busy);
     if (openRerun) {
       const tool = rerunToolState(plan, rerunBlocked(), busy);
       button("rerun", tool.disabled, tool.title);
     }
-    button("transfer", !plan.count || busy);
+    button("transfer", !plan.count || busy, tools.move ? "Move or copy selected items" : "Copy selected items to one of your collections", tools.move ? "Move / Copy…" : "Copy…");
     button("delete", !plan.count || busy);
     button("clear", busy);
     if (focused?.disabled && selecting) {
@@ -376,7 +392,9 @@ export function bindGallerySelection(root, { getState, refresh, notify, openReru
     const destination = selectedDestination?.value || null;
     const sameLocation = operationPlan.cards.every((item) => (item.collection_id || null) === destination)
       && operationPlan.folders.every((item) => (item.parent_id || null) === destination);
-    dialog.querySelector('[data-bulk-action="move"]').disabled = !selectedDestination || sameLocation;
+    const move = dialog.querySelector('[data-bulk-action="move"]');
+    // A copy-only destination has no Move button to keep in step with the choice.
+    if (move) move.disabled = !selectedDestination || sameLocation;
     dialog.querySelector('[data-bulk-action="copy"]').disabled = !selectedDestination || operationPlan.active;
     dialog.querySelector("[data-transfer-help]").textContent = operationPlan.active
       ? "Copy is available when the selected generations finish. You can move them now."
@@ -390,7 +408,7 @@ export function bindGallerySelection(root, { getState, refresh, notify, openReru
     const state = getState();
     const dialog = root.querySelector(kind === "transfer" ? "#gallery-transfer-dialog" : "#gallery-delete-dialog");
     dialog.innerHTML = kind === "transfer"
-      ? transferDialogMarkup(operationPlan, state.collections, state.currentCollectionId)
+      ? transferDialogMarkup(operationPlan, state.collections, state.currentCollectionId, { copyOnly: !demoReelToolbarTools(state.reel).move })
       : deleteSelectionMarkup(operationPlan);
     dialog.oncancel = (event) => { if (busy) event.preventDefault(); };
     dialog.onclose = () => { root.querySelector(`#gallery-selection-toolbar [data-bulk-action="${returnFocusKey}"]`)?.focus({ preventScroll: true }); };
@@ -534,7 +552,12 @@ export function bindGallerySelection(root, { getState, refresh, notify, openReru
       const plan = selectionPlan(selected, selectionState());
       if (rerunToolState(plan, rerunBlocked(), busy).disabled || !openRerun) return;
       returnFocusKey = "rerun";
-      openRerun({ plan, body: requestBody(plan) });
+      // A reel's images belong to the appliance, so the rerun names them explicitly and carries
+      // the reel's scope: the preview reads them through the reel, the run belongs to the viewer.
+      const scope = demoReelRerunScope(getState().reel);
+      openRerun({ plan, body: scope
+        ? { generation_ids: plan.generation_ids, collection_ids: [], demo_reel: scope }
+        : requestBody(plan) });
     }
     else if (action === "favorite" || action === "download" || action === "push-comfyui") void performToolbarAction(action);
     else if (action === "close") activeDialog()?.close();

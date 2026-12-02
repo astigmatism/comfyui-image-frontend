@@ -46,8 +46,9 @@ test("production build emits one content-addressed frontend module graph", async
 
   const expectedImports = {
     app: new Set([first.assets.demo_reels, first.assets.user_activity, first.assets.prompt_routing, first.assets.photo_viewer_images, first.assets.photo_viewer_preload, first.assets.auto_generation_progress, first.assets.auto_generation_sync, first.assets.generation_submissions, first.assets.thumbnails, first.assets.gallery_dom, first.assets.user_settings, first.assets.lora_stack, first.assets.lora_manager, first.assets.admin_loras, first.assets.api, first.assets.lib, first.assets.render, first.assets.gallery_hover, first.assets.gallery_groups, first.assets.gallery_checkpoints, first.assets.gallery_selection, first.assets.comfyui_push, first.assets.prompt_rerun, first.assets.prompt_rerun_progress, first.assets.expectation_check, first.assets.gallery_view, first.assets.generation_countdown]),
-    // The reel draws gallery cards, so it borrows the gallery's own thumbnail loader.
-    demo_reels: new Set([first.assets.icons, first.assets.lib, first.assets.render, first.assets.thumbnails]),
+    // A reel is an ordinary collection wearing the gallery's cards, so what is left of the reel's
+    // own module draws them with the gallery's card controls.
+    demo_reels: new Set([first.assets.icons, first.assets.lib, first.assets.render]),
     user_activity: new Set(),
     // Choosing a prompt source reconciles the outgoing draft with the incoming one,
     // so the prompt-source rules now lean on the shared interface-migration helpers.
@@ -58,7 +59,9 @@ test("production build emits one content-addressed frontend module graph", async
     thumbnails: new Set([first.assets.api, first.assets.image_cleanup]),
     gallery_dom: new Set(),
     generation_submissions: new Set([first.assets.api]),
-    gallery_selection: new Set([first.assets.api, first.assets.comfyui_push, first.assets.icons, first.assets.lib, first.assets.gallery_view, first.assets.gallery_checkpoints]),
+    // The selection toolbar hides the tools a Demo Reel forbids, and that rule is the reel's to
+    // state rather than the toolbar's to guess at.
+    gallery_selection: new Set([first.assets.api, first.assets.comfyui_push, first.assets.icons, first.assets.lib, first.assets.gallery_view, first.assets.gallery_checkpoints, first.assets.demo_reels]),
     // Sending one image into ComfyUI's input folder talks to exactly one endpoint, so
     // the control needs nothing beyond the request helper.
     comfyui_push: new Set([first.assets.api]),
@@ -81,9 +84,9 @@ test("production build emits one content-addressed frontend module graph", async
     // The sidebar tile carries the shared copy glyph, so the LoRA summary now draws
     // on the icon module the manager gallery and render already use.
     lora_stack: new Set([first.assets.icons]),
-    // The manager reads the shared dialog thumbnail clamp, the same one the Demo Reel
-    // slider uses, straight from the module that keeps the gallery's own scale.
-    lora_manager: new Set([first.assets.lora_stack, first.assets.lora_gallery, first.assets.lib]),
+    // Opening a reel means leaving this dialog for a page, so the unsaved selections are handed
+    // to the feature that asked for the detour.
+    lora_manager: new Set([first.assets.lora_stack, first.assets.lora_gallery, first.assets.lib, first.assets.demo_reels]),
     lora_gallery: new Set([first.assets.icons, first.assets.lora_stack, first.assets.lib, first.assets.admin_loras]),
     icons: new Set(),
     admin_loras: new Set(),

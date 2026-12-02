@@ -18,7 +18,9 @@ async function decodeThumbnail(url, signal) {
 export function createThumbnailScheduler({ limit = 4, load = (url, signal) => api(url, {
   responseType: "blob", signal, deadlineMs: 30_000, operation: "Thumbnail",
 }), decode = decodeThumbnail, createURL = URL.createObjectURL, revokeURL = URL.revokeObjectURL,
-maxIdleEntries = 96, maxIdleBytes = 16 * 1024 * 1024, idleMs = 60_000,
+// Decoded 1024 px thumbnails cost about four times the memory the 640 px ones did, so the number of
+// decoded entries kept for a fast return to a scrolled-back part of the gallery drops to match.
+maxIdleEntries = 64, maxIdleBytes = 16 * 1024 * 1024, idleMs = 60_000,
 now = Date.now, setTimer = setTimeout, clearTimer = clearTimeout } = {}) {
   const entries = new Map();
   const queue = [];

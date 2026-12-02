@@ -1,4 +1,13 @@
-import { createDemoReels, demoReelRerunApi } from "./demo-reels.mjs";
+import {
+  createDemoReelSettings,
+  demoReelCardActionsMarkup,
+  demoReelEmptyMarkup,
+  demoReelIndexMarkup,
+  demoReelRerunApi,
+  demoReelRerunScope,
+  demoReelStatusStripMarkup,
+  reelForCollection,
+} from "./demo-reels.mjs";
 import { installActivityReporting } from "./user-activity.mjs";
 import { defaultSourceKey, promptSourceDraft, PROMPT_SUBJECT_INPUT_ID, reconcileSourceKey, promptRuntimeId, promptRuntimeError } from "./prompt-routing.mjs";
 import { photoViewerPreloadArtifact, createPhotoViewerPreloader } from "./photo-viewer-preload.mjs";
@@ -172,7 +181,12 @@ const galleryHover = bindGalleryCardHover(root);
 installComfyUIPush(root, { notify: toast });
 let disposeThumbnails = null;
 let loraManagerController = null;
-let demoReelController = null;
+let demoReelSettings = null;
+// There is no push channel for another account's images, so a reel's status strip polls for as
+// long as that reel is on screen and stops the moment another view replaces it.
+let reelStatusTimer = null;
+let reelStatusToken = 0;
+let reelsRequestToken = 0;
 let userActivityReporter = null;
 const adminLoraController = createAdminLoraController({
   api, getCsrfToken, notify: toast,
@@ -264,6 +278,22 @@ const state = {
   collectionsStatus: "idle",
   collectionsMessage: null,
   currentCollectionId: null,
+  // A Demo Reel browses as the collection it owns, so the reel views are three facts beside the
+  // collection route: the index GET /api/demo-reels returned, whether the viewport is showing
+  // that index, and the entry the current collection belongs to. `reel` is always derived from
+  // the other two - never assigned on its own - so it cannot outlive the navigation that set it.
+  reels: [],
+  reelsStatus: "idle",
+  reelsMessage: null,
+  reelsIndex: false,
+  reel: null,
+  // The status payload is the strip's whole subject: what the reel is doing, what it still owes,
+  // and the revision an administrator's pause or resume has to quote.
+  reelStatus: null,
+  reelStatusMessage: null,
+  // A reel belongs to the appliance rather than to the viewer, so the folders it sits in are not
+  // the viewer's; "Home" in its breadcrumb means the personal view they walked in from.
+  personalRoute: null,
   generations: [],
   nextCursor: null,
   loadingMore: false,
@@ -565,24 +595,15 @@ function bindDelegatedEvents() {
     rerunBlocked: promptRerunBlockedReason,
   });
   userActivityReporter = installActivityReporting({ send: () => api("/api/activity", { method: "POST" }), ready: () => Boolean(state.session?.authenticated && !state.session?.user?.must_change_password) });
-  demoReelController = createDemoReels({
+  demoReelSettings = createDemoReelSettings({
     root, api, isAdmin: () => state.session?.user?.role === "admin", user: () => state.session?.user, notify: toast,
-    // The reel draws the gallery's own cards, so it draws them with the gallery's
-    // checkpoint ranks and hands redraws to the gallery's hover preservation.
-    checkpointTiers: () => state.checkpointTiers,
-    preserveHover: (update) => galleryHover.preserveDuring(update),
-    onRerun: (id, scope) => { demoReelController.close(); loraManagerController.close(); openPromptRerun({ body: { generation_ids: [id], collection_ids: [], demo_reel: scope } }); },
-    onChanged: () => {
-      if (!state.photoViewerGenerationId || !demoReelController?.isOpen()) return;
-      if (!demoReelController.find(state.photoViewerGenerationId)) closePhotoViewer();
-      else renderPhotoViewer();
-    },
-    onClose: () => { closePhotoViewer(); if (state.session?.authenticated && document.querySelector("#gallery")) { renderGallery(); void loadCollections(); } },
+    // The status strip quotes the settings' revision, and a save moves it.
+    onSaved: () => { void refreshReelStatus(); void loadReels(); },
   });
   loraManagerController = installLoraManager(root, {
     api,
-    onDemoReel: (ctx) => demoReelController.open(ctx),
-    onDemoSettings: (ctx) => demoReelController.openSettings(ctx),
+    onDemoReel: (ctx) => openDemoReelCollection(ctx),
+    onDemoSettings: (ctx) => demoReelSettings.open(ctx),
     isAdmin: () => state.session?.user?.role === "admin",
     adminController: adminLoraController,
     context: (id, owner) => {
@@ -860,6 +881,18 @@ async function handleClick(event) {
       event.preventDefault();
       openCollectionRoute(target.dataset.collectionId || null);
     }
+    else if (action === "open-reels") {
+      event.preventDefault();
+      if (!isReelsRoute()) window.history.pushState(null, "", reelsRouteHash);
+      void showReelsIndex();
+    }
+    else if (action === "retry-demo-reels") void loadReels();
+    else if (action === "demo-reel-settings") openReelSettings();
+    else if (action === "demo-reel-pause") await demoReelAction("pause");
+    else if (action === "demo-reel-resume") await demoReelAction("resume");
+    else if (action === "demo-reel-retry") await demoReelAction("retry");
+    else if (action === "rerun-generation") openReelRerun(target.dataset.generationId);
+    else if (action === "reel-regenerate") await demoReelAction("regenerate", [target.dataset.generationId]);
     else if (action === "new-collection") openCollectionDialog("create", target);
     else if (action === "rename-collection") openCollectionDialog("rename", target, target.dataset.collectionId);
     else if (action === "cancel-collection-dialog") closeCollectionDialog("cancel");
@@ -913,8 +946,8 @@ async function handleClick(event) {
     else if (action === "recall") {
       const applied = await recall(target.dataset.generationId);
       // A recalled image belongs to a LoRA rather than to the reel being browsed, so
-      // once its settings are in the panel the Demo Reel and LoRA dialogs step aside.
-      if (applied && demoReelController?.isOpen()) { closePhotoViewer(); demoReelController.close(); loraManagerController?.close(); }
+      // once its settings are in the panel the LoRA dialog steps aside.
+      if (applied) loraManagerController?.close();
     }
     else if (action === "toggle-favorite") await toggleFavorite(target.dataset.generationId, target);
     else if (action === "toggle-collection-favorite") await toggleCollectionFavorite(target.dataset.collectionId, target);
@@ -1548,7 +1581,7 @@ async function changePhotoCheckpointRank(button) {
   if (sessionId !== state.session?.user?.id || checkpointRankChange !== change) return;
   if (saved) {
     change.status = "saved";
-    if (demoReelController?.isOpen()) await demoReelController.refresh();
+    if (state.reel) await refreshReelStatus();
   } else {
     if (settingsEqual(state.checkpointTiers, next)) state.checkpointTiers = previous;
     checkpointTiersRevision += 1;
@@ -2936,7 +2969,8 @@ async function submitPassword(form) {
 }
 
 async function logout() {
-  demoReelController?.close();
+  demoReelSettings?.close();
+  stopReelStatusPolling();
   userActivityReporter?.dispose();
   await api("/api/auth/logout", { method: "POST" });
   // Keep unresolved account-scoped receipts for recovery on the next sign-in.
@@ -3036,6 +3070,9 @@ async function enterApplication() {
   stopLiveUpdates();
   stopApplicationStartup();
   if (!window.location.hash) window.history.replaceState(null, "", "#/");
+  // `#/reels` is a route the way `#/c/<id>` is, so a deep link or a reload lands on the index
+  // instead of being rewritten to Home.
+  state.reelsIndex = isReelsRoute();
   const controller = new AbortController();
   applicationStartupController = controller;
   state.comfyuiInstances = [];
@@ -3212,6 +3249,7 @@ async function enterApplication() {
     preferencesRequest,
     refreshAutoGeneration(),
     loadCollections(controller.signal),
+    loadReels(controller.signal),
     refreshGenerationActivity(),
     servicesRequest,
     preferencesRequest.then(() => loadStartupComfyuiInstances(controller.signal)),
@@ -3437,6 +3475,15 @@ function imageComfyuiInstance() {
   );
 }
 
+// The reel index is a route of the same family as a collection: it is not `#/c/<id>`, and it is
+// not garbage either, so both ends of the hash handling have to know its name.
+const reelsRouteHash = "#/reels";
+const reelStatusPollInterval = 5000;
+
+function isReelsRoute(hash = window.location.hash) {
+  return String(hash || "") === reelsRouteHash;
+}
+
 function collectionIdFromHash(hash = window.location.hash) {
   const value = String(hash || "");
   if (!value || value === "#" || value === "#/") return null;
@@ -3457,13 +3504,34 @@ function currentGalleryRoute() {
   return state.currentCollectionId;
 }
 
-function setGalleryRoute(route) {
+function setGalleryRoute(route, { rememberHome = true } = {}) {
   state.currentCollectionId = route;
   state.gallerySkippedCursor = null;
+  // A reel belongs to the appliance rather than to whoever is looking at it, so the folders it
+  // lives in are nobody's; "Home" in its breadcrumb means the personal view the viewer walked in
+  // from. Only a personal route - including Home itself - rewrites that memory, and the index
+  // leaves it alone so walking Home from a reel one deep still leads back where the viewer was.
+  if (rememberHome && !reelForCollection(state.reels, route)) state.personalRoute = route;
+  deriveReelView();
+}
+
+// Which reel this view is showing, if any, is only knowable from the two facts together: the
+// collection being read and the reel index that says which collections are reels. It is derived
+// here, at both ends of that pair, so a navigation can never leave a stale reel on screen.
+function deriveReelView() {
+  const next = reelForCollection(state.reels, state.currentCollectionId);
+  const changed = (state.reel?.collection_id || null) !== (next?.collection_id || null);
+  if (changed) state.reelStatus = null;
+  state.reel = next;
+  syncReelStatusPolling();
+  // The strip belongs to the reel view, so leaving one for a folder takes it away on the spot.
+  syncReelStatusStrip();
+  return changed;
 }
 
 function galleryNextCursor() {
-  if (demoReelController?.isOpen()) return null;
+  // The reel index is a wall of tiles rather than a paged feed.
+  if (state.reelsIndex) return null;
   return state.nextCursor;
 }
 
@@ -3483,6 +3551,7 @@ function generationBelongsToView(generation) {
 
 function openCollectionRoute(collectionId) {
   const nextHash = collectionRouteHash(collectionId);
+  if (state.reelsIndex) state.reelsIndex = false;
   if (window.location.hash === nextHash) {
     void navigateCollectionView(collectionId);
     return;
@@ -3493,6 +3562,10 @@ function openCollectionRoute(collectionId) {
 
 function handleCollectionHashChange() {
   if (!state.session?.authenticated || !document.querySelector("#collection-bar")) return;
+  if (isReelsRoute()) {
+    void showReelsIndex();
+    return;
+  }
   const collectionId = collectionIdFromHash();
   if (window.location.hash && window.location.hash !== collectionRouteHash(collectionId)) {
     window.history.replaceState(null, "", collectionRouteHash(collectionId));
@@ -3501,6 +3574,7 @@ function handleCollectionHashChange() {
 }
 
 async function navigateCollectionView(collectionId) {
+  state.reelsIndex = false;
   closePhotoViewer();
   const token = ++collectionNavigationToken;
   cancelGalleryReads();
@@ -3521,6 +3595,194 @@ async function navigateCollectionView(collectionId) {
   await loadCollections();
   if (token !== collectionNavigationToken) return;
   await loadStartupGallery(undefined, { navigationToken: token });
+  // A reel's strip arrives with its images rather than one poll after them.
+  void refreshReelStatus();
+}
+
+// The reel index is read once per sign-in and again whenever the index itself is opened: it is
+// both the wall of tiles and the list that tells a collection it is a Demo Reel.
+async function loadReels(signal = applicationStartupController?.signal) {
+  const token = ++reelsRequestToken;
+  if (!state.reels.length) state.reelsStatus = "loading";
+  try {
+    const reels = await api("/api/demo-reels", { signal });
+    if (token !== reelsRequestToken) return;
+    state.reels = Array.isArray(reels) ? reels : [];
+    state.reelsStatus = "ready";
+    state.reelsMessage = null;
+  } catch (error) {
+    if (token !== reelsRequestToken || requestWasAborted(error, signal)) return;
+    state.reels = [];
+    state.reelsStatus = "error";
+    state.reelsMessage = error.message || "Demo Reels are temporarily unavailable.";
+  }
+  // The index is what makes a collection a reel, so a fresh read can start or end a reel view -
+  // and the top bar's button appears with the first reel the account was offered.
+  const reelViewChanged = deriveReelView();
+  syncReelsLaunchButton();
+  if (reelViewChanged || state.reelsIndex || state.reel) {
+    renderCollectionBarHost();
+    renderGallery();
+  }
+}
+
+// The button is part of the shell, which is built before the index has been read, so it is
+// revealed here rather than rebuilt.
+function syncReelsLaunchButton() {
+  const button = document.querySelector(".demo-reels-launch-button");
+  if (button) button.hidden = !state.reels.length;
+}
+
+// Opening a reel from the LoRA manager names a LoRA; the gallery wants a collection. The index is
+// the only place that knows both halves, so it is fetched on the spot the first time it is needed.
+function reelForLoRA(ctx) {
+  return state.reels.find(
+    (entry) => entry.library_key === ctx.libraryKey && entry.lora_identity === ctx.identity,
+  ) || null;
+}
+
+async function openDemoReelCollection(ctx) {
+  if (!ctx?.identity) return;
+  // This path begins the moment an administrator switches a reel on, so an index that does not
+  // know this LoRA yet is read again once rather than told it has no reel.
+  let reel = reelForLoRA(ctx);
+  if (!reel) {
+    await loadReels();
+    reel = reelForLoRA(ctx);
+  }
+  if (!reel) {
+    toast("That LoRA has no Demo Reel.", "error");
+    return;
+  }
+  // The reel is a page rather than a dialog, so it cannot be seen through one.
+  loraManagerController?.close();
+  openCollectionRoute(reel.collection_id);
+}
+
+// The index is the same viewport the grid uses: the tiles replace the cards, and everything that
+// belongs to a paged feed - the cards, the sentinel, the selection - stays out of the way.
+async function showReelsIndex() {
+  closePhotoViewer();
+  cancelGalleryReads();
+  state.observer?.disconnect();
+  promptRerunProgress?.navigate();
+  setGalleryRoute(null, { rememberHome: false });
+  state.reelsIndex = true;
+  state.generations = [];
+  state.nextCursor = null;
+  state.galleryStatus = "ready";
+  state.galleryMessage = null;
+  renderCollectionBarHost();
+  renderGallery();
+  syncReelStatusStrip();
+  await loadReels();
+}
+
+// The settings dialog belongs to a LoRA, and a reel is addressed by one, so the strip's link
+// hands it the same context the LoRA manager would have.
+function openReelSettings() {
+  const reel = state.reel;
+  if (!reel) return;
+  void Promise.resolve(demoReelSettings?.open({
+    libraryKey: reel.library_key,
+    identity: reel.lora_identity,
+    label: reel.label,
+    subject: reel.subject,
+  })).catch((error) => toast(error.message, "error"));
+}
+
+// A reel's Prompt Re-run reads the selected images through the reel's own preview and queues the
+// new ones for the viewer, which is what the personal rerun route calls its `demo_reel` scope.
+function openReelRerun(id) {
+  const scope = demoReelRerunScope(state.reel);
+  if (!scope || !id) return;
+  openPromptRerun({ body: { generation_ids: [id], collection_ids: [], demo_reel: scope } });
+}
+
+function canManageReel() {
+  return state.session?.user?.role === "admin";
+}
+
+// The status endpoint is a snapshot rather than a subscription - another account's images do not
+// push anything here - so the strip asks for one for exactly as long as the reel is on screen.
+function syncReelStatusPolling() {
+  if (reelStatusTimer !== null) {
+    window.clearInterval(reelStatusTimer);
+    reelStatusTimer = null;
+  }
+  if (!state.reel || state.reelsIndex) return;
+  reelStatusTimer = window.setInterval(() => {
+    // A hidden tab is not reading the strip, and the appliance does not need to answer twice.
+    if (document.hidden) return;
+    void refreshReelStatus();
+  }, reelStatusPollInterval);
+}
+
+function stopReelStatusPolling() {
+  if (reelStatusTimer !== null) {
+    window.clearInterval(reelStatusTimer);
+    reelStatusTimer = null;
+  }
+}
+
+async function refreshReelStatus() {
+  const reel = state.reel;
+  if (!reel) return;
+  const token = ++reelStatusToken;
+  const path = `/api/demo-reels/${encodeURIComponent(reel.library_key)}/${encodeURIComponent(reel.lora_identity)}/status`;
+  const previous = demoReelEmptyMarkup(state.reelStatus);
+  try {
+    const status = await api(path);
+    if (token !== reelStatusToken || state.reel !== reel) return;
+    state.reelStatus = status;
+    state.reelStatusMessage = null;
+  } catch (error) {
+    if (token !== reelStatusToken || state.reel !== reel) return;
+    // A strip that cannot be read is worse than one a few seconds old, so a payload that arrived
+    // once keeps showing until the next poll replaces it; only a view that never got one says so.
+    state.reelStatusMessage = error.message || "The Demo Reel status is unavailable.";
+  }
+  syncReelStatusStrip();
+  // The empty grid is the one thing the answer changes: "nothing yet" and "this reel is switched
+  // off" are different sentences over the same absence. Nothing else about a poll redraws the
+  // wall of images, because rebuilding cards under a pointer that is reading them costs more
+  // than a sentence two seconds old is worth.
+  if (state.reel === reel && !state.generations.length && previous !== demoReelEmptyMarkup(state.reelStatus)) renderGallery();
+}
+
+function syncReelStatusStrip() {
+  const host = document.querySelector("#demo-reel-status");
+  if (!host) return;
+  const markup = state.reel && !state.reelsIndex
+    ? demoReelStatusStripMarkup(state.reelStatus, { error: state.reelStatusMessage })
+    : "";
+  if (host.dataset.markup === markup) return;
+  host.dataset.markup = markup;
+  host.innerHTML = markup;
+  host.hidden = !markup;
+}
+
+// The three things an administrator can do to a reel from its own gallery: stop or restart the
+// idle worker, retry what it could not make, and retire one of its images for every account.
+async function demoReelAction(action, generationIds = []) {
+  const reel = state.reel;
+  if (!reel) return;
+  const path = `/api/demo-reels/${encodeURIComponent(reel.library_key)}/${encodeURIComponent(reel.lora_identity)}/actions`;
+  try {
+    await api(path, {
+      method: "POST",
+      // Pause and resume are refused unless the click quotes the settings revision this view
+      // last read, so an older tab cannot pause a reel somebody else just reconfigured.
+      body: JSON.stringify({ action, generation_ids: generationIds, revision: state.reelStatus?.revision ?? null }),
+    });
+  } catch (error) {
+    toast(error.message, "error");
+    return;
+  }
+  // Retiring an image changes the wall of images as well as the strip; pausing the worker does
+  // not, so only the first is worth re-reading the collection for.
+  if (generationIds.length) await navigateCollectionView(state.currentCollectionId);
+  else await refreshReelStatus();
 }
 
 async function loadCollections(signal = applicationStartupController?.signal) {
@@ -3556,6 +3818,9 @@ function renderCollectionBarHost() {
   if (!host) return;
   host.innerHTML = renderCollectionBar(state.collections, state.currentCollectionId, {
     collectionsStatus: state.collectionsStatus,
+    reelsIndex: state.reelsIndex,
+    reel: state.reel,
+    homeRoute: state.personalRoute,
   });
   syncFavoritesFilterControl();
 }
@@ -3673,7 +3938,7 @@ async function loadStartupGallery(
     ) {
       toast("That collection is not available. Returning Home.", "error");
       window.history.replaceState(null, "", "#/");
-      state.currentCollectionId = null;
+      setGalleryRoute(null);
       state.generations = [];
       state.nextCursor = null;
       await loadCollections(signal);
@@ -6161,6 +6426,17 @@ function validateImageMetadata(image, media) {
 function renderGallery() {
   const gallery = document.querySelector("#gallery");
   if (!gallery) return;
+  // The reel index owns the viewport the grid normally fills, and nothing of the grid's own -
+  // cards, folder tiles, the paging sentinel - is part of it.
+  if (state.reelsIndex) {
+    galleryHover.preserveDuring(() => reconcileGallery(gallery, demoReelIndexMarkup(state.reels, {
+      status: state.reelsStatus,
+      message: state.reelsMessage,
+    })));
+    const sentinel = document.querySelector("#gallery-sentinel");
+    if (sentinel) sentinel.hidden = true;
+    return;
+  }
   state.generations = sortGenerationsNewestFirst(state.generations);
   gallery.classList.toggle("has-prompt-groups", state.galleryLayout === "grouped");
   gallery.classList.toggle("has-classic-gallery", state.galleryLayout === "classic");
@@ -6176,7 +6452,7 @@ function renderGallery() {
       message: state.galleryMessage,
       // A filtered view is generation cards only: a folder tile would offer a
       // subtree whose contents ignore the filter.
-      collections: galleryFilterActive(state) ? [] : state.collections,
+      collections: galleryFilterActive(state) || state.reel ? [] : state.collections,
       currentCollectionId: state.currentCollectionId,
       favoritesMode: mode,
       excludedCheckpointRanks: excludedCheckpointRanks(state),
@@ -6185,6 +6461,10 @@ function renderGallery() {
       galleryLayout: state.galleryLayout,
       hideThumbnails: currentViewHidesThumbnails(),
       checkpointTiers: state.checkpointTiers,
+      // A reel's cards are the gallery's cards with the reel's action row, and an empty reel
+      // explains itself rather than inviting the viewer to move cards into someone else's folder.
+      actionsMarkup: galleryCardActions(),
+      emptyMarkup: state.reel && !galleryFilterActive(state) ? demoReelEmptyMarkup(state.reelStatus) : null,
     }));
   });
   applyCollectionActivity({ counts: false });
@@ -6459,10 +6739,18 @@ async function toggleCollectionPreviews(collectionId) {
   }
 }
 
+// The card row a live update redraws has to be the row the view itself drew, or a reel card
+// would lose its administrator actions the moment its status changed.
+function galleryCardActions() {
+  if (!state.reel) return undefined;
+  const canManage = canManageReel();
+  return (generation) => demoReelCardActionsMarkup(generation, { canManage });
+}
+
 function upsertGalleryCard(generation) {
   const card = document.querySelector(`#gallery [data-gallery-card="generation"][data-generation-id="${CSS.escape(generation.id)}"]`);
   if (!card) { renderGallery(); return; }
-  galleryHover.preserveDuring(() => reconcileGalleryCard(card, galleryCardMarkup(generation, { hideThumbnail: currentViewHidesThumbnails(), checkpointTiers: state.checkpointTiers })));
+  galleryHover.preserveDuring(() => reconcileGalleryCard(card, galleryCardMarkup(generation, { hideThumbnail: currentViewHidesThumbnails(), checkpointTiers: state.checkpointTiers, actionsMarkup: galleryCardActions() })));
   gallerySelection?.sync();
 }
 
@@ -6590,7 +6878,9 @@ const RECALL_REWRITERS_OFF_MESSAGE =
   "Creative Direction and Prompt Generation are off, so Generate reuses the same prompt.";
 
 async function recall(id) {
-  const recalled = await api(demoReelController?.find(id) ? `${demoReelController.path()}/generations/${id}/recall` : `/api/generations/${id}/recall`);
+  // A reel image is a generation like any other to the personal endpoints, which is the whole
+  // point of a reel owning a real collection: recall needs no reel-specific route.
+  const recalled = await api(`/api/generations/${encodeURIComponent(id)}/recall`);
   if (!recalled.available) {
     toast(recalled.reason || "Exact recall is unavailable.", "error");
     return false;
@@ -6720,7 +7010,6 @@ function favoriteToggleFocus(button) {
 }
 
 async function toggleFavorite(id, button) {
-  if (demoReelController?.isOpen() && demoReelController.find(id)) { await demoReelController.action("favorite", [id]); return; }
   const generation = photoViewerGeneration(id);
   if (!generation) return;
   const wasFavorite = Boolean(generation.is_favorite);
@@ -6829,15 +7118,16 @@ function observeTopbarHeight() {
 }
 
 async function openDetail(id) {
-  const detail = await api(demoReelController?.find(id) ? `${demoReelController.path()}/generations/${id}` : `/api/generations/${id}`);
+  const detail = await api(`/api/generations/${encodeURIComponent(id)}`);
   const dialog = document.querySelector("#detail-dialog");
   dialog.dataset.generationId = id;
-  dialog.innerHTML = detailMarkup(detail);
+  // Deleting a reel image takes it out of everyone's reel, which is the appliance account's
+  // decision rather than this viewer's; the reel's own card row offers it to administrators only.
+  dialog.innerHTML = detailMarkup(detail, { canDelete: !state.reel || canManageReel() });
   dialog.showModal();
 }
 
 function photoViewerGeneration(id) {
-  if (demoReelController?.isOpen() && demoReelController.find(id)) return demoReelController.find(id);
   return (
     state.generations.find((item) => item.id === id) ||
     (state.photoViewerDetachedGeneration?.id === id ? state.photoViewerDetachedGeneration : null) ||
@@ -6846,7 +7136,6 @@ function photoViewerGeneration(id) {
 }
 
 function photoViewerGenerations() {
-  if (demoReelController?.isOpen()) return demoReelController.items();
   return visibleGenerations().filter((generation) => generation.display_artifact?.kind === "image");
 }
 
@@ -6854,7 +7143,7 @@ function photoViewerNavigation(id) {
   const generations = photoViewerNavigationItems(id);
   const index = generations.findIndex((generation) => generation.id === id);
   return {
-    hasOlder: index >= 0 && (index < generations.length - 1 || Boolean(galleryNextCursor()) || Boolean(demoReelController?.isOpen() && demoReelController.hasMore())),
+    hasOlder: index >= 0 && (index < generations.length - 1 || Boolean(galleryNextCursor())),
     hasNewer: index > 0,
   };
 }
@@ -6956,15 +7245,6 @@ async function navigatePhotoViewer(direction) {
   photoViewerLoadError = null;
   photoViewerPaging = false;
   try {
-    if (demoReelController?.isOpen() && direction === "older") {
-      let reelItems = demoReelController.items();
-      while (reelItems.at(-1)?.id === origin && demoReelController.hasMore()) {
-        const advanced = await demoReelController.loadMore();
-        if (!current()) return;
-        if (!advanced) break;
-        reelItems = demoReelController.items();
-      }
-    }
     let generations = photoViewerNavigationItems(origin);
     let index = generations.findIndex((generation) => generation.id === origin);
     let target = index < 0 ? null : generations[index + (direction === "older" ? 1 : -1)];
@@ -7327,8 +7607,13 @@ async function cancelGeneration(id, button) {
 }
 
 async function deleteGeneration(id) {
-  if (demoReelController?.isOpen() && demoReelController.find(id)) {
-    if (window.confirm("Remove this Demo Reel image and generate a fresh random replacement when idle?")) { await demoReelController.action("delete", [id]); document.querySelector("#detail-dialog")?.close(); }
+  if (state.reel) {
+    // An administrator removing a reel image removes it for every account and asks the idle
+    // worker for a fresh random replacement; the personal DELETE would only have hidden it here.
+    if (!canManageReel()) return;
+    if (!window.confirm("Remove this Demo Reel image and generate a fresh random replacement when idle?")) return;
+    await demoReelAction("delete", [id]);
+    document.querySelector("#detail-dialog")?.close();
     return;
   }
   if (
