@@ -1119,7 +1119,8 @@ class PromptComposeResponse(APIModel):
     selection_reason: str | None = None
     pinned_service: str | None = None
     # A plain sentence when the prompt did not arrive the way it was asked for — today that the
-    # requested reasoning effort could not finish and the prompt was recovered without reasoning.
+    # requested reasoning effort could not finish (it ran out of room, or the model returned
+    # nothing), so the prompt was recovered without reasoning. The sentence names which.
     notice: str | None = None
 
 

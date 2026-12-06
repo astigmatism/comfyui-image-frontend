@@ -300,11 +300,43 @@ def over_length_rejection(
     )
 
 
-def incomplete_rejection(code: str = "EMPTY_UPSTREAM_RESPONSE") -> httpx.Response:
+def empty_answer_rejection(
+    record_id: str = "83661bc2-0c56-44a2-9a68-e8301141d841",
+) -> httpx.Response:
+    """The 502 an upstream answer that produced nothing at all arrives as.
+
+    Shaped verbatim from production Prompt Assistant on 2026-12-06, behind the
+    ``qwen4-abl-two-engine-256k`` configuration: the engine emitted no content and no reasoning,
+    the router's own parse of the empty string is what its message describes, and the body carries
+    no ``finish_reason=length``. It is therefore *not* an over-length rejection, and it is not a
+    transient fault either -- the allowance ladder has to advance past it.
+    """
+
+    return httpx.Response(
+        502,
+        json={
+            "error": {
+                "code": "UPSTREAM_REQUEST_FAILED",
+                "message": (
+                    "model did not return valid JSON: Expecting value: line 1 column 1 (char 0)"
+                ),
+            },
+            "x_router": {"status": "incomplete", "record_id": record_id},
+            "partial_response": {"content": "", "reasoning_content": "", "tool_calls": []},
+        },
+    )
+
+
+def incomplete_rejection(
+    code: str = "EMPTY_UPSTREAM_RESPONSE",
+    content: str = "a partial answer that stopped early",
+) -> httpx.Response:
     """An incomplete answer that carries no length evidence at all.
 
-    ``x_router.status == "incomplete"`` marks *any* incomplete answer (contract §9), including an
-    empty upstream response, so it is not proof of an over-length request on its own.
+    ``x_router.status == "incomplete"`` marks *any* incomplete answer (contract §9), so it is not
+    proof of an over-length request on its own. The partial text matters: an answer that stopped
+    early with something in it stays a transient failure, while one that carried nothing at all
+    (:func:`empty_answer_rejection`) is permanent for its payload.
     """
 
     return httpx.Response(
@@ -315,7 +347,11 @@ def incomplete_rejection(code: str = "EMPTY_UPSTREAM_RESPONSE") -> httpx.Respons
                 "status": "incomplete",
                 "record_id": "0f0c00a1-0000-4000-8000-000000000001",
             },
-            "partial_response": {"content": "", "reasoning_content": "", "tool_calls": []},
+            "partial_response": {
+                "content": content,
+                "reasoning_content": "",
+                "tool_calls": [],
+            },
         },
     )
 

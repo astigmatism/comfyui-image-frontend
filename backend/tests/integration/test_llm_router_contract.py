@@ -15,6 +15,7 @@ from app.main import create_app
 from fastapi.testclient import TestClient
 from tests.conftest import csrf
 from tests.helpers import provision_user
+from tests.router_fixtures import empty_answer_rejection
 
 
 def _compose(client: TestClient, direction: str = "a moonlit lake") -> Any:
@@ -95,6 +96,57 @@ def test_a_declining_fallback_is_reported_plainly_and_recorded(
         )
         assert run is not None
         assert run.raw_response_json["error_details"]["router"]["fallback"] is True
+
+
+def test_an_upstream_answer_that_carried_nothing_is_recorded_rung_by_rung(
+    app_client: TestClient, fake_state
+) -> None:
+    """Contract sections 9 and 10: an empty answer advances the plan and is named in the record.
+
+    The engine emits nothing at every rung, so the request ends on its allowance ceiling. The run
+    record has to name the empty rung, every allowance tried, and the cause that ended each one,
+    because that is the only evidence a client gets until the router publishes a code of its own.
+    """
+    provision_user(app_client, username="router.empty")
+    rejection = empty_answer_rejection()
+    fake_state.router_chat_errors = [(rejection.status_code, rejection.json())] * 40
+
+    response = _compose(app_client, "a moonlit lake")
+
+    assert response.status_code == 503
+    error = response.json()["error"]
+    assert error["code"] == "ollama_output_budget_exhausted"
+    assert "returned nothing" in error["message"]
+    assert error["details"]["failure_kinds"] == ["empty_answer"]
+    assert error["details"]["output_budgets"] == [2048, 4096, 8192, 16384, 32768, 2048]
+
+    # The identical payload is never resubmitted at the same allowance: each candidate walks the
+    # whole ladder once, then resets to the base allowance for its no-reasoning rung.
+    budgets = [call["options"]["num_predict"] for call in fake_state.ollama_calls]
+    assert budgets == [2048, 4096, 8192, 16384, 32768, 2048] * 3
+
+    from app.models import PromptAssistantRun
+    from sqlalchemy import select
+
+    with app_client.app.state.container.db.session_factory() as session:
+        run = session.scalar(
+            select(PromptAssistantRun).where(
+                PromptAssistantRun.error_code == "ollama_output_budget_exhausted"
+            )
+        )
+        assert run is not None
+        details = run.raw_response_json["error_details"]
+        assert details["failure_kinds"] == ["empty_answer"]
+        assert details["attempted_no_thinking_fallback"] is True
+        rungs = [
+            entry
+            for candidate in details["candidate_budget_diagnostics"]
+            for entry in candidate["output_budget_attempt_diagnostics"]
+        ]
+        assert len(rungs) == 18  # three candidates, six rungs each
+        assert all(entry["done_reason"] == "empty" for entry in rungs)
+        assert all(entry["failure_kind"] == "empty_answer" for entry in rungs)
+        assert all(entry["upstream_rejection_code"] == "UPSTREAM_REQUEST_FAILED" for entry in rungs)
 
 
 def test_draining_router_holds_the_request_until_the_switch_finishes(

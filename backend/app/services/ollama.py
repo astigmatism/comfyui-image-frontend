@@ -124,6 +124,48 @@ OUTPUT_BUDGET_WALL_CLOCK_SECONDS = 420.0
 # Fields an upstream answer can report a reached output limit in: the Ollama route's
 # ``done_reason``, and the router's ``finish_reason`` / ``x_router.stop_reason``.
 _LENGTH_FIELDS: tuple[str, ...] = ("done_reason", "finish_reason", "stop_reason")
+# The ``done_reason`` this client records for an answer that reached its output limit, accepted
+# as ``done_reason: "length"`` or reported as an over-length rejection.
+_LENGTH_DONE_REASON = "length"
+# The ``done_reason`` this client records for an upstream answer that carried no content at all
+# (:func:`_empty_upstream_answer`). It is a different permanent failure from ``length`` -- the
+# engine emitted nothing rather than running out of room -- so the two stay distinguishable in
+# diagnostics, in the run record and in what the user is told, while both advance the plan.
+_EMPTY_ANSWER_DONE_REASON = "empty"
+# The ``failure_kind`` recorded for a rung whose upstream answer carried nothing. It names the
+# cause in the run record and in the log; ``_EMPTY_ANSWER_DONE_REASON`` is what the answer's own
+# ``done_reason`` says, and the two are deliberately different strings.
+_EMPTY_ANSWER_FAILURE_KIND = "empty_answer"
+# Every field an answer can carry text in, in either shape this client accepts: a rejected
+# request's ``partial_response``, and an accepted answer's ``response`` / ``thinking`` or the
+# chat ``message`` they are normalized from.
+_ANSWER_TEXT_SOURCES: tuple[tuple[str, str], ...] = (
+    ("", "response"),
+    ("", "thinking"),
+    ("message", "content"),
+    ("message", "thinking"),
+    ("partial_response", "content"),
+    ("partial_response", "reasoning_content"),
+)
+# The ``AppError`` codes one rung of the allowance ladder can raise when its request never
+# produced an answer at all: the router answered 5xx until the bounded retries ran out, the
+# connection never opened, or the read timed out. Those are this rung's failure and not the
+# request's, so the ladder advances instead of the exception ending the whole composition. A
+# rung that *did* answer with something unusable (``ollama_generate_invalid_json``,
+# ``ollama_generate_incomplete``) keeps reporting itself, because that is an answer about the
+# payload rather than a request that went nowhere.
+RUNG_TRANSPORT_CODES = frozenset(
+    {
+        "ollama_generate_unavailable",
+        "ollama_generate_timeout",
+        "ollama_generate_transport_error",
+    }
+)
+# The ``failure_kind`` values a rung diagnostic carries when its request never answered, as
+# opposed to an answer that arrived and was permanently unusable (``length``, ``empty_answer``).
+TRANSPORT_FAILURE_KINDS = frozenset(
+    {"http_status", "timeout", "transport", "invalid_json", "incomplete"}
+)
 # Vision scoring is a judgement, not a creative draw: sample conservatively and redraw a
 # structurally invalid score sheet with the next seed.
 MAX_VISION_CANDIDATES = 3
@@ -276,6 +318,9 @@ class _CandidateCompose:
     selected_budget_attempt: int
     selected_budget: int
     used_no_thinking_fallback: bool
+    # What ended the reasoning rung that made this candidate drop reasoning ("length", "empty",
+    # or the failure kind of a request that never answered), so the notice tells the user why.
+    fallback_reason: str | None = None
     generated: GenerateResult | None = None
 
 
@@ -1241,7 +1286,7 @@ class OllamaAdapter:
                     nsfw=served.nsfw if served else None,
                     selection_reason=served.reason if served else None,
                     pinned_service=served.pinned_service if served else None,
-                    notice=self._recovery_notice(effort)
+                    notice=self._recovery_notice(effort, reason=candidate.fallback_reason)
                     if candidate.used_no_thinking_fallback
                     else None,
                 )
@@ -1256,20 +1301,30 @@ class OllamaAdapter:
         if candidate_budget_failures and (
             budget_clock_exhausted or len(candidate_budget_failures) == maximum_attempts
         ):
-            # Every candidate overflowed its allowance schedule (with thinking requested, each
-            # also failed its no-thinking fallback). Only a genuinely broken router/model reaches
-            # this point, so the terminal budget error is finally appropriate. Say which effort
-            # and which allowances were tried and for how long: the router's reasoning budget is
-            # uncapped, so the honest answer is that the trace outgrew the ceiling we measure.
+            # Every candidate spent its allowance schedule (with thinking requested, each also
+            # failed its no-thinking fallback), or its requests failed in transport all the way
+            # down. Say which effort, which allowances were tried, for how long, and which of
+            # those causes ended it: an allowance that ran out, an engine that returned nothing,
+            # and a router that never answered are three different sentences.
             last_failure = candidate_budget_failures[-1]
             spent = round(budget_clock.elapsed)
+            # Every cause any candidate hit, not just the last one's: a candidate that stopped on
+            # the wall clock says nothing about why the request failed.
+            causes = sorted(
+                {
+                    kind
+                    for item in candidate_budget_failures
+                    for kind in (item.get("failure_kinds") or [])
+                }
+            )
             exhausted = {
-                **last_failure["output_budget_attempt_diagnostics"][-1],
+                **(last_failure["output_budget_attempt_diagnostics"][-1]),
                 "validation_stage": "output_budget_exhausted",
                 "thinking_effort": effort,
                 "thinking_enabled": effort != RECOVERY_EFFORT,
                 "output_budget_attempts": last_failure["output_budget_attempts"],
                 "output_budgets": last_failure["output_budgets"],
+                "failure_kinds": causes,
                 "attempted_no_thinking_fallback": last_failure["attempted_no_thinking_fallback"],
                 "output_budget_attempt_diagnostics": (
                     last_failure["output_budget_attempt_diagnostics"]
@@ -1279,13 +1334,38 @@ class OllamaAdapter:
                 "wall_clock_limit_seconds": round(budget_clock.limit),
                 "wall_clock_exhausted": budget_clock_exhausted,
             }
+            if causes and all(kind in TRANSPORT_FAILURE_KINDS for kind in causes):
+                # No rung ever answered: this is the router's failure, not the allowance's, so
+                # the request keeps the error it would have raised before the ladder existed --
+                # now after every candidate and every rung were tried, with that history kept.
+                retained = last_failure.get("transport_failure")
+                if isinstance(retained, Mapping):
+                    raise AppError(
+                        str(retained["code"]),
+                        str(retained["message"]),
+                        status_code=int(retained["status_code"]),
+                        details={
+                            **(retained.get("details") or {}),
+                            "candidate_budget_diagnostics": candidate_budget_failures,
+                            "wall_clock_seconds": spent,
+                            "wall_clock_limit_seconds": round(budget_clock.limit),
+                        },
+                    )
+            largest = max(last_failure["output_budgets"], default=0)
             raise AppError(
                 "ollama_output_budget_exhausted",
                 (
+                    f"The model returned nothing at the {effort} effort (largest allowance "
+                    f"tried: {largest:,} tokens in {_format_duration(spent)}), and the "
+                    "no-reasoning retry returned nothing either. Shorten the Creative "
+                    "Direction, or try again."
+                )
+                if effort != RECOVERY_EFFORT and _EMPTY_ANSWER_FAILURE_KIND in causes
+                else (
                     f"The model spent its whole generated-token allowance on reasoning at the "
                     f"{effort} effort without reaching the end of the prompt "
-                    f"(largest allowance tried: {max(last_failure['output_budgets']):,} tokens "
-                    f"in {_format_duration(spent)}). Untick Thinking mode, or shorten the "
+                    f"(largest allowance tried: {largest:,} tokens in "
+                    f"{_format_duration(spent)}). Untick Thinking mode, or shorten the "
                     "Creative Direction."
                 )
                 if effort != RECOVERY_EFFORT
@@ -1424,7 +1504,28 @@ class OllamaAdapter:
                             status_code=502,
                             details=exc.details,
                         ) from exc
-                    raise
+                    if exc.code not in RUNG_TRANSPORT_CODES:
+                        raise
+                    # This rung's request never answered: record it and try the next rung,
+                    # exactly as composition does, instead of ending the whole image check.
+                    budget_clock.record_attempt()
+                    failed = _response_diagnostics(
+                        {},
+                        status=exc.details.get("upstream_status")
+                        if isinstance(exc.details.get("upstream_status"), int)
+                        else None,
+                        validation_stage="vision_evaluation",
+                    )
+                    failed.update(
+                        candidate_attempt=candidate + 1,
+                        output_budget=budget,
+                        thinking_enabled=request_effort != RECOVERY_EFFORT,
+                        thinking_effort=request_effort,
+                        image_bytes=len(image_data_url),
+                        failure_kind=str(exc.details.get("failure_kind") or "transport"),
+                    )
+                    diagnostics.append(failed)
+                    continue
                 last_generated = received
                 data = received.data if isinstance(received.data, dict) else {}
                 diagnostic = _response_diagnostics(
@@ -1437,13 +1538,20 @@ class OllamaAdapter:
                     thinking_effort=request_effort,
                     image_bytes=len(image_data_url),
                 )
+                if diagnostic["done_reason"] == _EMPTY_ANSWER_DONE_REASON:
+                    # Name the cause as composition does, so an image check that answers nothing
+                    # is distinguishable in its run record from one that ran out of room.
+                    diagnostic["failure_kind"] = _EMPTY_ANSWER_FAILURE_KIND
+                elif diagnostic["done_reason"] == _LENGTH_DONE_REASON:
+                    diagnostic["failure_kind"] = _LENGTH_DONE_REASON
                 parsed, selected_field = (
                     (None, None) if received.incomplete else _response_object_with_source(data)
                 )
                 if (
                     parsed is None
                     and _may_decline(received)
-                    and diagnostic["done_reason"] != "length"
+                    and diagnostic["done_reason"]
+                    not in (_LENGTH_DONE_REASON, _EMPTY_ANSWER_DONE_REASON)
                 ):
                     # A non-NSFW reviewer that answers without a score sheet declined the image;
                     # report it instead of redrawing it.
@@ -1500,7 +1608,13 @@ class OllamaAdapter:
                         pinned_service=served.pinned_service if served else None,
                     )
                 diagnostics.append(diagnostic)
-                if diagnostic["done_reason"] != "length":
+                if diagnostic["done_reason"] not in (
+                    _LENGTH_DONE_REASON,
+                    _EMPTY_ANSWER_DONE_REASON,
+                ):
+                    # Only an answer that ran out of allowance, or one that carried nothing,
+                    # earns another rung; anything else is this reviewer's answer and not a
+                    # reason to spend another allowance.
                     break
         details: dict[str, Any] = {"attempt_diagnostics": diagnostics[-12:]}
         if last_generated is not None:
@@ -1522,7 +1636,7 @@ class OllamaAdapter:
     ) -> dict[str, Any]:
         # The candidate's actual allowance history, including the reset to the
         # base allowance when the no-thinking fallback produced the prompt.
-        return _with_output_budget_diagnostics(
+        enriched = _with_output_budget_diagnostics(
             diagnostics,
             attempts=len(candidate.budget_diagnostics) + 1,
             allowances=[entry["output_budget"] for entry in candidate.budget_diagnostics]
@@ -1530,6 +1644,10 @@ class OllamaAdapter:
             selected_attempt=selected_attempt,
             attempt_diagnostics=attempt_diagnostics,
         )
+        # Name every rung this candidate spent and what ended each one, so the run record says
+        # which allowance overflowed and which upstream answer carried nothing.
+        enriched["failure_kinds"] = _rung_failure_kinds(candidate.budget_diagnostics)
+        return enriched
 
     async def _compose_candidate(
         self,
@@ -1550,11 +1668,16 @@ class OllamaAdapter:
         ``OUTPUT_TOKEN_BUDGETS[-1]``. A reasoning trace is unbounded on a resident with
         ``reasoning_budget_tokens: -1``, so it can always outgrow that ceiling; when every rung
         ends over-length -- reported either as an accepted ``done_reason: "length"`` or as a
-        rejected over-length structured output (:func:`_over_length_output`) -- one extra attempt
-        runs at :data:`RECOVERY_EFFORT` with the base allowance, because the deliverable is the
-        short structured prompt (the reasoning trace is never submitted to ComfyUI) and a
-        composition without a trace fits far below the shared allowance. Returns
-        ``(candidate, None)`` when a usable structured prompt was produced, otherwise
+        rejected over-length structured output (:func:`_over_length_output`), or as an upstream
+        answer that carried nothing at all (:func:`_empty_upstream_answer`, ``done_reason:
+        "empty"``) -- one extra attempt runs at :data:`RECOVERY_EFFORT` with the base allowance,
+        because the deliverable is the short structured prompt (the reasoning trace is never
+        submitted to ComfyUI) and a composition without a trace fits far below the shared
+        allowance. A rung whose request failed in transport (:data:`RUNG_TRANSPORT_CODES`) is this
+        rung's failure and not the request's, so it is recorded and the plan advances too: one bad
+        rung must not cost the other rungs, the recovery rung, or the other candidates.
+
+        Returns ``(candidate, None)`` when a usable structured prompt was produced, otherwise
         ``(None, candidate_budget_diagnostics)`` so the caller can advance to the next candidate
         instead of terminating the composition.
         """
@@ -1567,16 +1690,29 @@ class OllamaAdapter:
         budget_diagnostics: list[dict[str, Any]] = []
         allowances_tried: list[int] = []
         attempted_no_thinking_fallback = False
+        transport_failures: list[AppError] = []
 
         def _failure_diagnostics() -> dict[str, Any]:
             sent = [
                 entry["output_budget"] for entry in budget_diagnostics if "output_budget" in entry
             ]
+            retained = transport_failures[-1] if transport_failures else None
             return {
                 "candidate_attempt": attempt + 1,
                 "attempted_no_thinking_fallback": attempted_no_thinking_fallback,
                 "output_budget_attempts": len(sent),
                 "output_budgets": sent,
+                "failure_kinds": _rung_failure_kinds(budget_diagnostics),
+                "transport_failure": (
+                    {
+                        "code": retained.code,
+                        "message": retained.message,
+                        "status_code": retained.status_code,
+                        "details": retained.details,
+                    }
+                    if retained is not None
+                    else None
+                ),
                 "output_budget_attempt_diagnostics": list(budget_diagnostics),
             }
 
@@ -1612,9 +1748,45 @@ class OllamaAdapter:
                 output_budget=output_budget,
                 chained=chained,
             )
-            received = await self._generate(
-                payload, mode=mode, effort=request_effort, pinned_service=pinned_service
-            )
+            try:
+                received = await self._generate(
+                    payload, mode=mode, effort=request_effort, pinned_service=pinned_service
+                )
+            except AppError as exc:
+                if exc.code not in RUNG_TRANSPORT_CODES:
+                    # Not this rung's failure to absorb: no service could answer, the model
+                    # declined, or the request itself was wrong.
+                    raise
+                if budget_clock is not None:
+                    budget_clock.record_attempt()
+                transport_failures.append(exc)
+                failed = _response_diagnostics(
+                    {},
+                    status=exc.details.get("upstream_status")
+                    if isinstance(exc.details.get("upstream_status"), int)
+                    else None,
+                    validation_stage=stage,
+                )
+                failed["output_budget"] = output_budget
+                failed["output_budget_attempt"] = output_budget_attempt
+                failed["thinking_effort"] = request_effort
+                failed["failure_kind"] = str(exc.details.get("failure_kind") or "transport")
+                if isinstance(exc.details.get("router_code"), str):
+                    failed["upstream_rejection_code"] = exc.details["router_code"]
+                budget_diagnostics.append(failed)
+                self._log_rung_failed(
+                    mode=mode,
+                    effort=request_effort,
+                    stage=stage,
+                    output_budget=output_budget,
+                    output_budget_attempt=output_budget_attempt,
+                    failure=exc,
+                )
+                if stage == "no_thinking_fallback":
+                    # The recovery rung failed in transport too: this candidate is exhausted and
+                    # the caller advances to the next candidate.
+                    return None, _failure_diagnostics()
+                continue
             if budget_clock is not None:
                 budget_clock.record_attempt()
             if not isinstance(received.data, dict):
@@ -1649,6 +1821,7 @@ class OllamaAdapter:
                         selected_budget_attempt=output_budget_attempt,
                         selected_budget=output_budget,
                         used_no_thinking_fallback=stage == "no_thinking_fallback",
+                        fallback_reason=_last_rung_reason(budget_diagnostics),
                         generated=received,
                     ),
                     None,
@@ -1663,16 +1836,32 @@ class OllamaAdapter:
             diagnostics["thinking_effort"] = request_effort
             if received.rejection_code is not None:
                 # The answer arrived as a rejection (an over-length structured output on a
-                # resident with output_limit_policy "reject") rather than a truncated success.
+                # resident with output_limit_policy "reject", or an upstream answer that carried
+                # nothing) rather than a truncated success.
                 diagnostics["upstream_rejection_code"] = received.rejection_code
+            if diagnostics["done_reason"] == _EMPTY_ANSWER_DONE_REASON:
+                # Name the cause explicitly: the run record has to say which rung returned
+                # nothing, and "empty" next to a rejection code is the only evidence a client
+                # gets until the router publishes a code of its own.
+                diagnostics["failure_kind"] = _EMPTY_ANSWER_FAILURE_KIND
+            elif diagnostics["done_reason"] == _LENGTH_DONE_REASON:
+                # The same for an answer that ran out of room, so every rung that ended
+                # permanently says which of the two it was.
+                diagnostics["failure_kind"] = _LENGTH_DONE_REASON
             budget_diagnostics.append(diagnostics)
             if stage == "no_thinking_fallback":
                 # The single no-thinking attempt produced no usable prompt
-                # (overflowed the base allowance or returned malformed output).
-                # Thinking overflow plus a failed fallback exhausts the
+                # (overflowed the base allowance, returned nothing, or returned malformed
+                # output). Thinking overflow plus a failed fallback exhausts the
                 # candidate; the caller advances to the next candidate.
                 return None, _failure_diagnostics()
-            if diagnostics["done_reason"] == "length":
+            if diagnostics["done_reason"] in (
+                _LENGTH_DONE_REASON,
+                _EMPTY_ANSWER_DONE_REASON,
+            ):
+                # The rung answered permanently for this payload -- it ran out of allowance or
+                # produced nothing -- so the next rung is a genuinely different request and the
+                # plan advances. The identical payload at this allowance is never sent again.
                 if plan_index + 1 < len(plan):
                     if plan[plan_index + 1][2] == "no_thinking_fallback":
                         self._log_no_thinking_fallback(
@@ -1680,10 +1869,13 @@ class OllamaAdapter:
                             effort=effort,
                             attempt=attempt,
                             output_budget_attempt=output_budget_attempt,
+                            reason=str(diagnostics["done_reason"]),
                         )
                     else:
                         logger.info(
-                            "ollama_output_budget_retry",
+                            "ollama_output_budget_retry"
+                            if diagnostics["done_reason"] == _LENGTH_DONE_REASON
+                            else "ollama_empty_answer_retry",
                             extra={
                                 "service": "ollama",
                                 "operation": "generate",
@@ -1694,7 +1886,7 @@ class OllamaAdapter:
                                 "output_budget_attempt": output_budget_attempt,
                                 "output_budget": output_budget,
                                 "next_output_budget": plan[plan_index + 1][1],
-                                "done_reason": "length",
+                                "done_reason": diagnostics["done_reason"],
                                 "upstream_rejection_code": received.rejection_code,
                             },
                         )
@@ -1728,9 +1920,14 @@ class OllamaAdapter:
 
     @staticmethod
     def _log_no_thinking_fallback(
-        *, mode: str, effort: str, attempt: int, output_budget_attempt: int
+        *,
+        mode: str,
+        effort: str,
+        attempt: int,
+        output_budget_attempt: int,
+        reason: str = "length",
     ) -> None:
-        # Metadata only: which candidate drops reasoning and at which allowance.
+        # Metadata only: which candidate drops reasoning, why, and at which allowance.
         # No prompt, Creative Direction, or reasoning text is ever logged.
         logger.info(
             "ollama_output_budget_no_thinking_fallback",
@@ -1745,20 +1942,68 @@ class OllamaAdapter:
                 "candidate_attempt": attempt + 1,
                 "output_budget_attempt": output_budget_attempt + 1,
                 "output_budget": OUTPUT_TOKEN_BUDGETS[0],
-                "done_reason": "length",
+                "done_reason": reason,
             },
         )
 
     @staticmethod
-    def _recovery_notice(effort: str) -> str:
+    def _log_rung_failed(
+        *,
+        mode: str,
+        effort: str,
+        stage: str,
+        output_budget: int,
+        output_budget_attempt: int,
+        failure: AppError,
+    ) -> None:
+        # Metadata only: which rung's request failed and why, never the prompt text. A rung that
+        # failed in transport is recorded here and the ladder advances, so this is the evidence
+        # that a candidate spent an allowance without an answer.
+        logger.warning(
+            "ollama_generate_rung_failed",
+            extra={
+                "service": "ollama",
+                "operation": "generate",
+                "assistant_mode": mode,
+                "thinking_enabled": effort != RECOVERY_EFFORT,
+                "thinking_effort": effort,
+                "validation_stage": stage,
+                "candidate_failure_code": failure.code,
+                "failure_kind": str(failure.details.get("failure_kind") or "transport"),
+                "output_budget_attempt": output_budget_attempt,
+                "output_budget": output_budget,
+                "upstream_status": failure.details.get("upstream_status"),
+                "router_code": failure.details.get("router_code"),
+            },
+        )
+
+    @staticmethod
+    def _recovery_notice(effort: str, *, reason: str | None = None) -> str:
         """The plain sentence for a prompt that arrived without the reasoning it was asked for.
 
         The recovery is deliberate — a prompt composed at :data:`RECOVERY_EFFORT` is worth more
         to the user than a failed request — but it is not what the checkbox asked for, and the
         wait they just spent is the reason, so it is said out loud rather than only recorded in
-        the run's diagnostics.
+        the run's diagnostics. The reason names what ended the reasoning rung, because the advice
+        differs: an allowance that ran out is answered by shortening the direction, while an
+        engine that returned nothing is answered by trying a different request (measured
+        2026-12-06: the empty stop struck at both reasoning efforts on both published engines and
+        only the no-reasoning effort avoided it, so ticking Thinking mode is a workaround and not
+        a reliable path).
         """
 
+        if reason == _EMPTY_ANSWER_DONE_REASON:
+            return (
+                f"The model returned nothing at the {effort} effort, so this prompt was composed "
+                "without reasoning. Tick Thinking mode or shorten the Creative Direction if you "
+                "want the reasoned version."
+            )
+        if reason not in (None, "", _LENGTH_DONE_REASON):
+            return (
+                f"Reasoning at the {effort} effort did not produce a complete answer, so this "
+                "prompt was composed without reasoning. Tick Thinking mode or shorten the "
+                "Creative Direction if you want the reasoned version."
+            )
         return (
             f"Reasoning at the {effort} effort ran out of room before it reached the end of the "
             "prompt, so this prompt was composed without reasoning. A long Creative Direction "
@@ -1786,11 +2031,14 @@ class OllamaAdapter:
         failures retry the same service; other 4xx fail. A read timeout is not resubmitted,
         because that would lose the request's place in the router's queue.
 
-        One 5xx is not transient: a resident with ``output_limit_policy: "reject"`` answers an
-        over-length structured output with 502 ``UPSTREAM_REQUEST_FAILED``. Retrying that
-        unchanged can only fail identically, minutes later, so it is returned to the caller as an
-        incomplete answer with ``done_reason: "length"`` -- the shape its allowance ladder
-        escalates on (see :func:`_over_length_output`).
+        Two 5xx wordings are not transient, and both are permanent for the payload that produced
+        them, so both are returned to the caller as an incomplete answer instead of being retried
+        at the allowance that just failed: a resident with ``output_limit_policy: "reject"``
+        answers an over-length structured output with 502 ``UPSTREAM_REQUEST_FAILED`` carrying
+        ``finish_reason=length`` (:func:`_over_length_output`, ``done_reason: "length"``), and an
+        engine that emits nothing at all answers with the same code and a message describing its
+        own failed parse of an empty string (:func:`_empty_upstream_answer`,
+        ``done_reason: "empty"``). The allowance ladder escalates on either.
         """
 
         if not self._client:
@@ -1851,6 +2099,39 @@ class OllamaAdapter:
                     )
                     return GenerateResult(
                         data=_over_length_as_incomplete(response_data),
+                        status=upstream_status,
+                        selection=selection,
+                        think=sent_think,
+                        incomplete=True,
+                        requested_effort=effort,
+                        rejection_code=router_code,
+                    )
+                if router_code not in DECLINE_CODES and _empty_upstream_answer(response_data):
+                    # The upstream produced nothing at all: no content and no reasoning, so the
+                    # router's own parse of an empty string is what its message describes. This is
+                    # the answer for this payload at this allowance rather than a transient fault
+                    # (:func:`_empty_upstream_answer`), so it is handed to the caller as an
+                    # incomplete ``done_reason: "empty"`` result and the ladder advances to the
+                    # next rung instead of resubmitting these identical bytes.
+                    logger.warning(
+                        "ollama_empty_answer_rejected",
+                        extra={
+                            "service": "ollama",
+                            "operation": "generate",
+                            "assistant_mode": mode,
+                            "thinking_enabled": effort != RECOVERY_EFFORT,
+                            "thinking_effort": effort,
+                            "sent_thinking_effort": sent_think,
+                            "attempt": attempt,
+                            "failure_kind": _EMPTY_ANSWER_FAILURE_KIND,
+                            "upstream_status": upstream_status,
+                            "router_service": service,
+                            "router_code": router_code,
+                            "output_budget": (payload.get("options") or {}).get("num_predict"),
+                        },
+                    )
+                    return GenerateResult(
+                        data=_empty_answer_as_incomplete(response_data),
                         status=upstream_status,
                         selection=selection,
                         think=sent_think,
@@ -2046,6 +2327,41 @@ class OllamaAdapter:
                 ) from exc
             received: Any = _normalize_chat_response(raw)
             incomplete, incomplete_code = _router_incomplete(received)
+            if (
+                incomplete
+                and (incomplete_code or "") not in DECLINE_CODES
+                and _empty_upstream_answer(received)
+            ):
+                # The same nothing as the rejected form above, arriving as an answer the router
+                # accepted and marked incomplete. It is permanent for this payload, so it goes to
+                # the caller as an incomplete ``done_reason: "empty"`` result and the ladder
+                # advances instead of resubmitting these bytes at the same allowance.
+                logger.warning(
+                    "ollama_empty_answer_rejected",
+                    extra={
+                        "service": "ollama",
+                        "operation": "generate",
+                        "assistant_mode": mode,
+                        "thinking_enabled": effort != RECOVERY_EFFORT,
+                        "thinking_effort": effort,
+                        "sent_thinking_effort": sent_think,
+                        "attempt": attempt,
+                        "failure_kind": _EMPTY_ANSWER_FAILURE_KIND,
+                        "upstream_status": response.status_code,
+                        "router_service": service,
+                        "router_code": incomplete_code,
+                        "output_budget": (payload.get("options") or {}).get("num_predict"),
+                    },
+                )
+                return GenerateResult(
+                    data=_empty_answer_as_incomplete(received),
+                    status=response.status_code,
+                    selection=selection,
+                    think=sent_think,
+                    incomplete=True,
+                    requested_effort=effort,
+                    rejection_code=incomplete_code,
+                )
             if incomplete and not (
                 isinstance(received, dict) and received.get("done_reason") == "length"
             ):
@@ -2405,6 +2721,70 @@ def _over_length_output(data: Any) -> bool:
     return isinstance(message, str) and "finish_reason=length" in message.replace(" ", "")
 
 
+def _empty_upstream_answer(data: Any) -> bool:
+    """Whether an upstream answer carried no content at all, in either shape.
+
+    The engines behind the router can answer a long instruction with nothing: an HTTP 502
+    ``UPSTREAM_REQUEST_FAILED`` whose message describes the router's own failed JSON parse of an
+    empty string, with ``partial_response.content`` and ``partial_response.reasoning_content``
+    both empty (measured 2026-12-06 on ``qwen4-abl-two-engine-256k``, where the empty-stop rate is
+    a named tripwire of the serving engine). The same nothing can arrive as an accepted answer the
+    router marks incomplete. Either way the engine produced no text, so there is nothing to parse,
+    nothing to escalate the allowance *for*, and nothing to retry at the same allowance: like an
+    over-length rejection this is permanent for the payload that produced it, which is why it is
+    returned to the caller as an incomplete answer instead of being classified as a transient
+    upstream fault. It is intermittent across submissions of the same payload, so the recovery is
+    the next rung -- a genuinely different request -- and not a resubmission of these bytes.
+
+    A decline code is not checked here: :data:`DECLINE_CODES` answers keep their documented
+    "reported plainly, never retried" behaviour (contract sections 5 and 9).
+    """
+
+    if not isinstance(data, Mapping):
+        return False
+    body: Mapping[str, Any] = data
+    # The router reports what the upstream did produce in ``partial_response`` (a rejected
+    # request) or in ``message`` / ``response`` / ``thinking`` (an accepted answer). A body that
+    # carries none of those shapes says nothing about the upstream, so at least one has to be
+    # present before "no text" can mean "the upstream produced nothing" rather than "this error
+    # body has no answer field" -- otherwise every SERVICE_OFFLINE or BACKEND_DRAINING answer,
+    # which carries only an error, would look like an empty completion.
+    shapes = (
+        body.get("partial_response"),
+        body.get("message"),
+        body.get("response"),
+        body.get("thinking"),
+    )
+    if not any(isinstance(shape, (Mapping, str)) for shape in shapes):
+        return False
+    for container, key in _ANSWER_TEXT_SOURCES:
+        holder: Any = body.get(container) if container else body
+        if not isinstance(holder, Mapping):
+            continue
+        text = holder.get(key)
+        if isinstance(text, str) and text.strip():
+            return False
+    return True
+
+
+def _empty_answer_as_incomplete(data: Any) -> dict[str, Any]:
+    """An empty upstream answer in the shape the escalation ladder already understands.
+
+    The mirror of :func:`_over_length_as_incomplete`: the ladder escalates on an answer that
+    reported a reached limit, and an answer that reported nothing is reported to it the same way
+    so one code path advances the plan for both. ``done_reason`` stays ``"empty"`` rather than
+    ``"length"`` because the two mean different things and the user is told which one happened.
+    """
+
+    result = dict(data) if isinstance(data, Mapping) else {}
+    router = dict(result["x_router"]) if isinstance(result.get("x_router"), Mapping) else {}
+    router.setdefault("status", "incomplete")
+    router.setdefault("stop_reason", _EMPTY_ANSWER_DONE_REASON)
+    result["x_router"] = router
+    result["done_reason"] = _EMPTY_ANSWER_DONE_REASON
+    return result
+
+
 def _over_length_as_incomplete(data: Any) -> dict[str, Any]:
     """An over-length rejection in the shape the escalation ladder already understands.
 
@@ -2572,6 +2952,48 @@ def _safe_metadata_string(value: Any, *, maximum: int) -> str | None:
         return None
     stripped = value.strip()
     return stripped[:maximum] if stripped else None
+
+
+def _rung_failure_kinds(diagnostics: Sequence[dict[str, Any]]) -> list[str]:
+    """What ended each rung of one candidate, in order.
+
+    Either the cause recorded on that rung (``length``, ``empty``, or the failure kind of a
+    request that never answered), ``"wall_clock"`` for a rung the ceiling stopped before it was
+    sent, or ``"unknown"`` when the record says nothing. This is what lets the caller tell a
+    candidate that ran out of allowance from one whose requests all failed in transport, so the
+    terminal error names the cause that actually happened.
+    """
+
+    kinds: list[str] = []
+    for entry in diagnostics:
+        kind = entry.get("failure_kind")
+        if isinstance(kind, str) and kind:
+            kinds.append(kind)
+            continue
+        reason = entry.get("done_reason")
+        if isinstance(reason, str) and reason:
+            kinds.append(reason)
+            continue
+        if entry.get("validation_stage") == "wall_clock_exhausted":
+            kinds.append("wall_clock")
+            continue
+        kinds.append("unknown")
+    return kinds
+
+
+def _last_rung_reason(diagnostics: Sequence[dict[str, Any]]) -> str | None:
+    """Why the rung before the recovery rung gave up, in the wording the notice uses."""
+
+    if not diagnostics:
+        return None
+    last = diagnostics[-1]
+    kind = last.get("failure_kind")
+    if isinstance(kind, str) and kind:
+        # The empty-answer rung is recorded with its cause under ``failure_kind``; the notice
+        # keys off the same token the diagnostics use for it.
+        return _EMPTY_ANSWER_DONE_REASON if kind == _EMPTY_ANSWER_FAILURE_KIND else kind
+    reason = last.get("done_reason")
+    return reason if isinstance(reason, str) and reason else None
 
 
 def _response_diagnostics(

@@ -1260,9 +1260,16 @@ def test_prompt_assistant_records_a_rejected_generate_request_precisely(
 def test_prompt_assistant_reports_exhausted_transient_generate_failures(
     app_client: TestClient, fake_state
 ) -> None:
+    """A router that never answers ends the request, with every rung it tried recorded.
+
+    The ladder now spends every rung and every candidate before it gives up, so the error that
+    finally surfaces is the router's own -- and the run record says which rungs were tried.
+    """
+
     provision_user(app_client, username="unavailable.ollama")
     fake_state.ollama_generate_failure_status = 503
-    fake_state.ollama_generate_failures_remaining = 3
+    rungs = len(OUTPUT_TOKEN_BUDGETS) + 1
+    fake_state.ollama_generate_failures_remaining = 3 * rungs * 3
 
     async def skip_retry_delay(_: float) -> None:
         return None
@@ -1281,30 +1288,75 @@ def test_prompt_assistant_reports_exhausted_transient_generate_failures(
     assert response.status_code == 503
     error = response.json()["error"]
     assert error["code"] == "ollama_generate_unavailable"
-    assert error["details"] == {
-        "operation": "generate",
-        "failure_kind": "http_status",
-        "attempts": 3,
-        "thinking_enabled": True,
-        "thinking_effort": "xhigh",
-        "upstream_status": 503,
-        "model": None,
-        "status": 503,
-        "field_presence": {"response": False, "thinking": False},
-        "response_length": 0,
-        "thinking_length": 0,
-        "done_reason": None,
-        "validation_stage": "http_status",
-        "router": {
-            "service": "nighttime",
-            "nsfw": True,
-            "fallback": False,
-            "reason": "most_capable_nsfw",
-            "configuration_id": "fake-paired",
-            "thinking_effort": "xhigh",
+    assert error["details"]["failure_kind"] == "http_status"
+    assert error["details"]["attempts"] == 3
+    assert error["details"]["validation_stage"] == "http_status"
+    candidates = error["details"]["candidate_budget_diagnostics"]
+    assert len(candidates) == 3
+    assert all(item["failure_kinds"] == ["http_status"] * rungs for item in candidates), candidates
+    assert all(
+        item["output_budgets"] == [*OUTPUT_TOKEN_BUDGETS, OUTPUT_TOKEN_BUDGETS[0]]
+        for item in candidates
+    ), candidates
+    assert all(item["attempted_no_thinking_fallback"] is True for item in candidates)
+    assert len(fake_state.ollama_calls) == 3 * rungs * 3
+
+
+def test_one_rung_transient_failure_does_not_end_the_composition(
+    app_client: TestClient, fake_state
+) -> None:
+    """The first rung's retries fail; the no-reasoning recovery rung still answers.
+
+    One bad rung used to cost the whole request and silently discard the other candidates and the
+    recovery rung. It is now that rung's failure: it is recorded, and the plan advances.
+    """
+
+    provision_user(app_client, username="rung.failed")
+    fake_state.ollama_generate_failure_status = 503
+    # The first rung's three bounded transport attempts, and nothing after them.
+    fake_state.ollama_generate_failures_remaining = 3
+
+    async def skip_retry_delay(_: float) -> None:
+        return None
+
+    app_client.app.state.container.ollama.retry_sleeper = skip_retry_delay
+    response = app_client.post(
+        "/api/prompt-assistant/compose",
+        headers={"X-CSRF-Token": csrf(app_client)},
+        json={
+            "mode": "refine",
+            "prompt": "a portrait",
+            "creative_direction": "warm window light",
         },
-    }
-    assert len(fake_state.ollama_calls) == 3
+    )
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["prompt"]
+    # The next allowance answered, so the user is told nothing: the notice is for a prompt that
+    # arrived without the reasoning they asked for, and this one did.
+    assert body["notice"] is None
+
+    from app.models import PromptAssistantRun
+    from sqlalchemy import select
+
+    container = app_client.app.state.container
+    with container.db.session_factory() as session:
+        run = session.scalar(
+            select(PromptAssistantRun).where(PromptAssistantRun.error_code.is_(None))
+        )
+    assert run is not None
+    record = run.raw_response_json
+    # The rung that never answered is recorded as that rung's failure, at the allowance it asked
+    # for, and the plan advanced to the next one instead of ending the request.
+    assert record["failure_kinds"] == ["http_status"]
+    failed = record["output_budget_attempt_diagnostics"][0]
+    assert failed["failure_kind"] == "http_status"
+    assert failed["output_budget"] == OUTPUT_TOKEN_BUDGETS[0]
+    assert failed["thinking_effort"] == "xhigh"
+    assert record["selected_output_budget"] == OUTPUT_TOKEN_BUDGETS[1]
+    assert record["output_budgets"] == [OUTPUT_TOKEN_BUDGETS[0], OUTPUT_TOKEN_BUDGETS[1]]
+    assert "used_no_thinking_fallback" not in record
 
 
 def test_refine_rejects_unchanged_output_and_persists_safe_diagnostics(

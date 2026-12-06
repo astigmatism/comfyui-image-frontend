@@ -19,12 +19,18 @@ import pytest
 from app.config import Settings
 from app.errors import AppError
 from app.services.llm_router import CLIENT_NAME
-from app.services.ollama import OUTPUT_TOKEN_BUDGETS, THINKING_EFFORT, OllamaAdapter
+from app.services.ollama import (
+    MAX_GENERATE_ATTEMPTS,
+    OUTPUT_TOKEN_BUDGETS,
+    THINKING_EFFORT,
+    OllamaAdapter,
+)
 from tests.router_fixtures import (
     CAPABILITIES_PATH,
     DAYTIME_PAIRED_ID,
     RECOVERY_EFFORT_WIRE,
     capabilities_response,
+    empty_answer_rejection,
     incomplete_rejection,
     over_length_answer,
     over_length_rejection,
@@ -986,11 +992,250 @@ async def test_an_over_length_rejection_escalates_the_allowance_and_never_repeat
     assert rejected["upstream_rejection_code"] == "UPSTREAM_REQUEST_FAILED"
 
 
-async def test_an_incomplete_answer_without_length_evidence_stays_transient() -> None:
-    """`x_router.status: incomplete` marks every incomplete answer, so it is not over-length."""
+async def test_an_empty_upstream_answer_advances_the_plan_and_recovers_without_reasoning() -> None:
+    """The engine answered nothing at all, so the only fix is a different request.
+
+    This is the failure production hit on 2026-12-06: the router returned an empty completion
+    with no length evidence, the request went out byte for byte three times, and the composition
+    died before reaching the no-reasoning rung -- the one that answers in about three seconds.
+    """
 
     router = Router(router_document([router_model("nighttime", nsfw=True)]))
-    router.responses = [lambda _: incomplete_rejection()] * 3
+    router.responses = [lambda _: empty_answer_rejection()] * len(OUTPUT_TOKEN_BUDGETS) + [
+        lambda _: _ok(content='{"prompt":"a moonlit lake at four in the morning"}')
+    ]
+    adapter, retry_waits, _ = _adapter(router)
+    try:
+        result = await _compose(adapter)
+    finally:
+        await adapter.close()
+
+    # One request per allowance, in increasing order, then the recovery effort at the base.
+    assert [call["options"]["num_predict"] for call in router.chat] == [
+        *OUTPUT_TOKEN_BUDGETS,
+        OUTPUT_TOKEN_BUDGETS[0],
+    ]
+    assert [call["think"] for call in router.chat] == (
+        [THINKING_EFFORT] * len(OUTPUT_TOKEN_BUDGETS) + [RECOVERY_EFFORT_WIRE]
+    )
+    # No two requests are identical, and none is a transport retry of the one before it: an empty
+    # answer is permanent for this payload, so waiting and resending change nothing.
+    signatures = [
+        (call["think"], call["options"]["num_predict"], call["messages"][0]["content"])
+        for call in router.chat
+    ]
+    assert len(set(signatures)) == len(signatures)
+    assert retry_waits == []
+    assert result.prompt == "a moonlit lake at four in the morning"
+    assert result.notice is not None
+    assert "returned nothing" in result.notice
+    assert "composed without reasoning" in result.notice
+    record = result.raw_response
+    assert record["used_no_thinking_fallback"] is True
+    assert record["failure_kinds"] == ["empty_answer"] * len(OUTPUT_TOKEN_BUDGETS)
+    empty = record["output_budget_attempt_diagnostics"][0]
+    assert empty["failure_kind"] == "empty_answer"
+    assert empty["done_reason"] == "empty"
+    assert empty["router_stop_reason"] == "empty"
+    assert empty["upstream_rejection_code"] == "UPSTREAM_REQUEST_FAILED"
+    assert empty["output_budget"] == OUTPUT_TOKEN_BUDGETS[0]
+    assert empty["status"] == 502
+
+
+async def test_an_empty_answer_never_resubmits_the_same_payload_at_the_same_allowance() -> None:
+    """The identical bytes are sent once per allowance, never twice, and the next candidate differs.
+
+    Re-sending the same payload to the same resident with the same allowance is what bought the
+    same empty answer three times on 2026-12-06.
+    """
+
+    rungs = len(OUTPUT_TOKEN_BUDGETS) + 1
+    router = Router(router_document([router_model("nighttime", nsfw=True)]))
+    router.responses = [lambda _: empty_answer_rejection()] * rungs + [
+        lambda _: _ok(content='{"prompt":"a moonlit lake at four in the morning"}')
+    ]
+    adapter, retry_waits, _ = _adapter(router)
+    try:
+        result = await _compose(adapter)
+    finally:
+        await adapter.close()
+
+    # The first candidate spent its whole plan on empty answers; the second candidate answered at
+    # the base allowance with a different seed, which is a different request.
+    assert len(router.chat) == rungs + 1
+    within_candidate = [
+        (call["think"], call["options"]["num_predict"]) for call in router.chat[:-1]
+    ]
+    assert len(set(within_candidate)) == len(within_candidate)
+    assert router.chat[-1]["seed"] == 8
+    assert retry_waits == []
+    assert result.prompt == "a moonlit lake at four in the morning"
+    # The second candidate answered at the reasoning effort it asked for, so there is nothing to
+    # tell the user: the failed candidate's rungs are recorded, not announced.
+    assert result.notice is None
+
+
+async def test_an_empty_answer_on_one_candidate_does_not_cost_the_next_one() -> None:
+    """An empty answer is one candidate's failure; the remaining candidates are still tried."""
+
+    rungs = len(OUTPUT_TOKEN_BUDGETS) + 1
+    router = Router(router_document([router_model("nighttime", nsfw=True)]))
+    router.responses = [lambda _: empty_answer_rejection()] * (rungs * 2) + [
+        lambda _: _ok(content='{"prompt":"a moonlit lake at four in the morning"}')
+    ]
+    adapter, _, _ = _adapter(router)
+    try:
+        result = await _compose(adapter)
+    finally:
+        await adapter.close()
+
+    assert len(router.chat) == rungs * 2 + 1
+    assert result.prompt == "a moonlit lake at four in the morning"
+    assert router.chat[-1]["seed"] == 9
+
+
+async def test_a_rung_that_never_answers_does_not_end_the_request() -> None:
+    """A 503 on one rung is that rung's failure: it is recorded and the plan advances.
+
+    One bad rung used to raise out of the candidate loop, silently discarding the other rungs,
+    the recovery rung and the other two candidates.
+    """
+
+    router = Router(router_document([router_model("nighttime", nsfw=True)]))
+    router.responses = [
+        lambda _: router_error("UPSTREAM_REQUEST_FAILED", 503)
+    ] * MAX_GENERATE_ATTEMPTS + [
+        lambda _: _ok(content='{"prompt":"a moonlit lake at four in the morning"}')
+    ]
+    adapter, _, _ = _adapter(router)
+    try:
+        result = await _compose(adapter)
+    finally:
+        await adapter.close()
+
+    assert len(router.chat) == MAX_GENERATE_ATTEMPTS + 1
+    assert result.prompt == "a moonlit lake at four in the morning"
+    record = result.raw_response
+    assert record["failure_kinds"] == ["http_status"]
+    failed = record["output_budget_attempt_diagnostics"][0]
+    assert failed["failure_kind"] == "http_status"
+    assert failed["output_budget"] == OUTPUT_TOKEN_BUDGETS[0]
+    assert record["selected_output_budget"] == OUTPUT_TOKEN_BUDGETS[1]
+    # The prompt arrived as asked for, so the user is told nothing.
+    assert result.notice is None
+
+
+async def test_a_router_that_never_answers_keeps_its_own_error_after_every_candidate() -> None:
+    """When no rung ever answers, the router's error is what surfaces -- not an allowance claim."""
+
+    rungs = len(OUTPUT_TOKEN_BUDGETS) + 1
+    router = Router(router_document([router_model("nighttime", nsfw=True)]))
+    router.responses = [lambda _: router_error("UPSTREAM_REQUEST_FAILED", 503)] * (
+        3 * rungs * MAX_GENERATE_ATTEMPTS
+    )
+    adapter, _, _ = _adapter(router)
+    try:
+        with pytest.raises(AppError) as raised:
+            await _compose(adapter)
+    finally:
+        await adapter.close()
+
+    assert raised.value.code == "ollama_generate_unavailable"
+    assert raised.value.status_code == 503
+    assert "could not complete prompt composition" in raised.value.message
+    candidates = raised.value.details["candidate_budget_diagnostics"]
+    assert len(candidates) == 3
+    assert all(item["failure_kinds"] == ["http_status"] * rungs for item in candidates)
+    assert all(item["attempted_no_thinking_fallback"] is True for item in candidates)
+    assert len(router.chat) == 3 * rungs * MAX_GENERATE_ATTEMPTS
+
+
+@pytest.mark.parametrize(
+    ("first", "second", "wording"),
+    [
+        (
+            "empty",
+            "length",
+            "ran out of room",
+        ),
+        ("length", "empty", "returned nothing"),
+    ],
+)
+async def test_an_empty_answer_and_an_over_length_answer_stay_distinguishable(
+    first: str, second: str, wording: str
+) -> None:
+    """The run record and the user's notice name the cause that actually ended the rung.
+
+    Both arrive as an incomplete answer from the same resident, and until the router publishes a
+    code of its own the only evidence a client gets is which of the two this was.
+    """
+
+    answers = {"empty": empty_answer_rejection, "length": over_length_rejection}
+    kind = {"empty": "empty_answer", "length": "length"}
+    rungs = len(OUTPUT_TOKEN_BUDGETS)
+    router = Router(router_document([router_model("nighttime", nsfw=True)]))
+    # The two causes end the first two rungs, the rest of the ladder repeats the second one, and
+    # the no-reasoning recovery rung answers -- so the notice has to describe the cause that
+    # actually ended the last rung.
+    router.responses = (
+        [lambda _: answers[first](), lambda _: answers[second]()]
+        + [lambda _: answers[second]()] * (rungs - 2)
+        + [lambda _: _ok(content='{"prompt":"a moonlit lake at four in the morning"}')]
+    )
+    adapter, _, _ = _adapter(router)
+    try:
+        result = await _compose(adapter)
+    finally:
+        await adapter.close()
+
+    expected = [kind[first], kind[second]] + [kind[second]] * (rungs - 2)
+    record = result.raw_response
+    assert record["failure_kinds"] == expected
+    kinds = [
+        entry["failure_kind"]
+        # The last entry is the rung that answered, which has no cause to name.
+        for entry in record["output_budget_attempt_diagnostics"][:-1]
+    ]
+    assert kinds == expected
+    assert result.notice is not None
+    assert wording in result.notice
+    assert "composed without reasoning" in result.notice
+
+
+async def test_an_empty_answer_from_a_model_that_may_decline_is_still_a_decline() -> None:
+    """``EMPTY_UPSTREAM_RESPONSE`` keeps its documented decline behaviour (contract section 5).
+
+    The empty-answer ladder must not swallow a decline: a non-NSFW reviewer that answers with
+    nothing is reporting a refusal, and redrawing it would spend an allowance on the same no.
+    """
+
+    router = Router(solo_document())
+    router.responses = [lambda _: incomplete_rejection(content="")]
+    adapter, retry_waits, _ = _adapter(router)
+    try:
+        with pytest.raises(AppError) as raised:
+            await _compose(adapter)
+    finally:
+        await adapter.close()
+
+    assert raised.value.code == "ollama_model_declined"
+    assert raised.value.status_code == 422
+    assert len(router.chat) == 1 and retry_waits == []
+
+
+async def test_an_incomplete_answer_without_length_evidence_stays_transient() -> None:
+    """`x_router.status: incomplete` marks every incomplete answer, so it is not over-length.
+
+    An answer that stopped early with something in it is not permanent for its payload, so it
+    keeps the bounded transport retry it already had at the allowance that rung asked for. What
+    changed is that the rung it failed on no longer costs the whole composition: the ladder
+    advances past it exactly as it does past an empty answer.
+    """
+
+    router = Router(router_document([router_model("nighttime", nsfw=True)]))
+    # One scripted answer per transport attempt of every rung of every candidate.
+    rungs = len(OUTPUT_TOKEN_BUDGETS) + 1
+    router.responses = [lambda _: incomplete_rejection(code="UPSTREAM_TIMEOUT")] * (3 * rungs * 3)
     adapter, retry_waits, _ = _adapter(router)
     try:
         with pytest.raises(AppError) as raised:
@@ -999,9 +1244,16 @@ async def test_an_incomplete_answer_without_length_evidence_stays_transient() ->
         await adapter.close()
 
     assert raised.value.code == "ollama_generate_unavailable"
-    # A transient fault keeps the bounded retry it already had, at a fixed allowance.
-    assert len(router.chat) == 3
-    assert {call["options"]["num_predict"] for call in router.chat} == {OUTPUT_TOKEN_BUDGETS[0]}
+    # A transient fault keeps the bounded retry it already had, at a fixed allowance: each rung's
+    # request was sent MAX_GENERATE_ATTEMPTS times at that rung's own allowance and never
+    # escalated as an over-length rejection. Every request recurs once per candidate, so the
+    # threefold repetition is the candidates and the retries, not an allowance escalation.
+    per_request: dict[tuple[object, object], int] = {}
+    for call in router.chat:
+        key = (call["think"], call["options"]["num_predict"])
+        per_request[key] = per_request.get(key, 0) + 1
+    assert set(per_request.values()) == {3 * MAX_GENERATE_ATTEMPTS}
+    assert len(router.chat) == 3 * rungs * MAX_GENERATE_ATTEMPTS
     assert retry_waits
 
 

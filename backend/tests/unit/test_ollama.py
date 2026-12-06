@@ -32,6 +32,7 @@ from tests.router_fixtures import (
     RECOVERY_EFFORT_WIRE,
     UNCHECKED_EFFORT_WIRE,
     capabilities_response,
+    empty_answer_rejection,
 )
 
 
@@ -235,6 +236,8 @@ def test_response_only_structured_output_is_accepted_with_a_capability_warning(
             "output_budgets": [OUTPUT_TOKEN_BUDGETS[0]],
             "selected_output_budget_attempt": 1,
             "selected_output_budget": OUTPUT_TOKEN_BUDGETS[0],
+            # No rung of this candidate ended permanently, so there is no cause to name.
+            "failure_kinds": [],
             "temperature": 0.1,
             "candidate_sha256": hashlib.sha256(b"a portrait in warm window light").hexdigest(),
             # The service the router served it on: a service ID, never a canonical model ID.
@@ -1587,14 +1590,21 @@ def test_create_exhaustion_with_non_echo_duplicates_keeps_the_generic_error(tmp_
 def test_read_timeout_is_classified_without_retrying_or_retaining_prompt_text(
     tmp_path: Path,
 ) -> None:
-    generate_calls = 0
+    """A read timeout is this rung's failure: the ladder advances, and the rung is not resubmitted.
+
+    Resubmitting a request that may still be running would lose its place in the router's queue,
+    so one timeout costs one request -- but it no longer costs the whole composition, because the
+    next rung and the next candidate are different requests.
+    """
+
+    generate_calls: list[tuple[object, object]] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
-        nonlocal generate_calls
         if request.url.path == CAPABILITIES_PATH:
             return capabilities_response(request)
         if request.url.path == "/api/chat":
-            generate_calls += 1
+            payload = json.loads(request.content)
+            generate_calls.append((payload["think"], payload["options"]["num_predict"]))
             raise httpx.ReadTimeout("private prompt must not be retained", request=request)
         raise AssertionError(f"unexpected request {request.method} {request.url}")
 
@@ -1617,7 +1627,14 @@ def test_read_timeout_is_classified_without_retrying_or_retaining_prompt_text(
         assert "private prompt" not in json.dumps(raised.value.details)
 
     asyncio.run(scenario())
-    assert generate_calls == 1
+    # Every rung of every candidate is tried -- the requested effort across the whole allowance
+    # ladder, then the no-reasoning recovery -- and not one request is sent twice at the same
+    # allowance: a read timeout is never resubmitted, so the threefold repetition of each request
+    # is the three candidates and nothing else.
+    assert len(generate_calls) == 3 * (len(OUTPUT_TOKEN_BUDGETS) + 1)
+    assert generate_calls.count((THINKING_EFFORT, OUTPUT_TOKEN_BUDGETS[0])) == 3
+    assert generate_calls.count((RECOVERY_EFFORT_WIRE, OUTPUT_TOKEN_BUDGETS[0])) == 3
+    assert max(generate_calls.count(pair) for pair in set(generate_calls)) == 3
 
 
 def test_malformed_generate_json_is_retried_and_classified(tmp_path: Path) -> None:
@@ -1745,3 +1762,53 @@ def test_the_allowance_ladder_stops_at_its_wall_clock_ceiling(
     assert stopped["thinking_effort"] == THINKING_EFFORT
     assert stopped["output_budget_stopped_before"] == OUTPUT_TOKEN_BUDGETS[1]
     assert "Untick Thinking mode" in error.message
+
+
+def test_the_empty_answer_ladder_still_stops_at_its_wall_clock_ceiling(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An engine that answers nothing is bounded by time exactly as an overflow is.
+
+    The empty-answer advance must not become an unbounded loop: the same ceiling stops it, and
+    the error that surfaces says the model returned nothing rather than that it ran out of room.
+    """
+
+    payloads: list[dict[str, object]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == CAPABILITIES_PATH:
+            return capabilities_response(request)
+        payloads.append(json.loads(request.content))
+        return empty_answer_rejection()
+
+    monkeypatch.setattr("app.services.ollama.OUTPUT_BUDGET_WALL_CLOCK_SECONDS", 0.0)
+
+    async def scenario() -> AppError:
+        adapter = OllamaAdapter(_settings(tmp_path), transport=httpx.MockTransport(handler))
+        try:
+            with pytest.raises(AppError) as raised:
+                await adapter.compose(
+                    mode="refine",
+                    prompt="a portrait",
+                    direction="warm light",
+                )
+        finally:
+            await adapter.close()
+        return raised.value
+
+    error = asyncio.run(scenario())
+
+    assert error.code == "ollama_output_budget_exhausted"
+    assert error.details["wall_clock_exhausted"] is True
+    # One allowance was sent per candidate; the next rung was reached and deliberately not sent.
+    assert error.details["output_budgets"] == [OUTPUT_TOKEN_BUDGETS[0]]
+    assert len(payloads) == 1
+    candidates = error.details["candidate_budget_diagnostics"]
+    # The first candidate spent its one allowance on an empty answer; the clock then stopped the
+    # other two before they sent anything, which is why the ceiling names the cause it did see.
+    assert error.details["failure_kinds"] == ["empty_answer", "wall_clock"]
+    assert candidates[0]["failure_kinds"] == ["empty_answer", "wall_clock"]
+    empty = candidates[0]["output_budget_attempt_diagnostics"][0]
+    assert empty["failure_kind"] == "empty_answer"
+    assert empty["done_reason"] == "empty"
+    assert "returned nothing" in error.message

@@ -37,6 +37,7 @@ from tests.router_fixtures import (
     CHECKED_EFFORT_WIRE,
     RECOVERY_EFFORT_WIRE,
     capabilities_response,
+    empty_answer_rejection,
     paired_document,
     router_document,
     router_model,
@@ -297,6 +298,46 @@ async def test_evaluate_image_escalates_budget_redraws_invalid_sheets_and_reads_
     attempts = result.diagnostics["attempts"]
     assert attempts[1]["rejection_reason"] == "not every expectation was scored"
     assert attempts[-1]["selected_field"] == "thinking"
+
+
+async def test_evaluate_image_advances_past_an_empty_answer() -> None:
+    """An image check whose first rung answered nothing tries the next rung.
+
+    An empty completion is permanent for that payload, so the check advances to a different
+    request instead of ending, and its run record names which rung returned nothing.
+    """
+
+    calls: list[dict] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == CAPABILITIES_PATH:
+            return capabilities_response(request)
+        calls.append(json.loads(request.content))
+        if len(calls) == 1:
+            return empty_answer_rejection()
+        return httpx.Response(
+            200,
+            json={
+                "model": "m",
+                "message": {"content": _scores(90, 90)},
+                "done_reason": "stop",
+            },
+        )
+
+    adapter = _adapter(handler)
+    try:
+        result = await adapter.evaluate_image(
+            image_data_url="data:image/jpeg;base64,AAAA", expectations=EXPECTATIONS, threshold=80
+        )
+    finally:
+        await adapter.close()
+    assert result.evaluation.passed is True
+    assert len(calls) == 2
+    attempts = result.diagnostics["attempts"]
+    assert attempts[0]["failure_kind"] == "empty_answer"
+    assert attempts[0]["done_reason"] == "empty"
+    assert attempts[0]["output_budget"] == calls[0]["options"]["num_predict"]
+    assert attempts[1]["done_reason"] == "stop"
 
 
 async def test_evaluate_image_reports_invalid_responses_and_router_rejections() -> None:
