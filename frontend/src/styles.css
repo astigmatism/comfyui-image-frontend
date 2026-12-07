@@ -7589,10 +7589,18 @@ button.lm-summary-thumb:hover {
 .demo-reel-status-ellipsis { color: var(--muted); }
 .demo-reel-status-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .demo-reel-status-action { min-height: 28px; padding: 0 10px; font-size: .74rem; }
-.demo-reel-index-heading { grid-column: 1 / -1; margin: 0 0 var(--space-4); }
+.demo-reel-index-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--space-4); flex-wrap: wrap; grid-column: 1 / -1; margin: 0 0 var(--space-4); }
+.demo-reel-index-heading-text { min-width: 0; }
 .demo-reel-index-heading h2 { margin: 0; font-size: 1.1rem; }
 .demo-reel-index-heading p { margin: 4px 0 0; color: var(--text-soft); font-size: .8rem; }
 .demo-reel-grid { align-items: stretch; }
+/* The grouped index is sections, and sections need the gallery to stop being a grid - the same
+   block the prompt and checkpoint layouts set for themselves. Each group borrows the gallery's
+   own section header, so a group here reads like a group everywhere else. */
+.gallery-grid.has-demo-reel-groups { display: block; }
+.demo-reel-group + .demo-reel-group { margin-top: 27px; }
+.demo-reel-group-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #cdd8e4; font-weight: 600; }
+@media (max-width: 480px) { .demo-reel-group-name { max-width: 58vw; } }
 .demo-reel-tile { display: flex; min-width: 0; }
 .demo-reel-tile-open { display: flex; flex-direction: column; gap: 6px; width: 100%; min-width: 0; margin: 0; padding: 0; border: 0; background: transparent; color: inherit; cursor: pointer; text-align: left; }
 .demo-reel-tile-preview { position: relative; display: grid; aspect-ratio: 1 / 1; overflow: hidden; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface-2); }

@@ -333,7 +333,9 @@ accepted confirmation, and mobile layout, and preserves picker drafts across the
 reel. Browsing is then checked against a faked appliance whose entries are blocked, which is what
 makes its narration something an assertion can quote: the top-bar entry exists only once there is
 a reel to open, the index is a wall of tiles in the gallery's own viewport with the paging
-sentinel out of it, a tile opens the collection with the strip above its grid, the strip fits the
+sentinel out of it, the index opens under the LoRA dialog's group headings in the dialog's order
+with the alphabetical wall one click away and kept in the browser that chose it, a tile opens the
+collection with the strip above its grid, the strip fits the
 viewport at phone width, an ordinary account is offered no pause and no retry, and an
 administrator's pause and retry quote the revision the strip just read. Copy is offered as copy
 alone, Prompt Re-run previews through the reel and runs into the account doing it, the polling

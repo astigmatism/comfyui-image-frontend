@@ -115,7 +115,80 @@ export function demoReelEmptyMarkup(status) {
 
 // The index is a wall of LoRAs rather than a list of them: the picture is the reel's own, so a
 // person recognizes the LoRA before they read its name.
-export function demoReelIndexMarkup(reels, { status = "ready", message = null } = {}) {
+//
+// The order it opens in is the LoRA dialog's: the reels under their library's groups, each group
+// under its own heading, in the order the administrator placed the groups there. A browser that
+// prefers the plain alphabetical wall can ask for it, and that choice is kept for the browser
+// that made it. The server carries each reel's group and the group's position in the dialog
+// (`group_id`, `group_name`, `group_order` on every index entry), so the two views cannot
+// disagree about what order the dialog holds.
+export const REEL_INDEX_SORTS = ["group", "alpha"];
+export const REEL_INDEX_SORT_LABELS = { group: "By LoRA group", alpha: "A–Z" };
+export const REEL_INDEX_SORT_TITLES = {
+  group: "Group the reels under their LoRA dialog groups, in the order the dialog holds them",
+  alpha: "One alphabetical wall of every reel",
+};
+export const REEL_INDEX_SORT_STORAGE_KEY = "cif.reel-index-sort.v1";
+
+export function normalizeReelIndexSort(value) {
+  return REEL_INDEX_SORTS.includes(value) ? value : "group";
+}
+
+const compareText = (first, second) => (first === second ? 0 : first < second ? -1 : 1);
+
+// The dialog's order applied to the index: one section per group the reels fall into, libraries
+// alphabetical, groups in the order the dialog holds them, and the LoRAs under each heading
+// alphabetical as the server lists them. An entry that names no group at all joins its library's
+// Uncategorized section rather than vanishing.
+export function reelIndexSections(reels) {
+  const sections = new Map();
+  for (const reel of reels || []) {
+    const libraryKey = String(reel?.library_key || "");
+    const groupId = reel?.group_id == null ? "uncategorized" : String(reel.group_id);
+    const key = `${libraryKey}\u0000${groupId}`;
+    if (!sections.has(key)) {
+      sections.set(key, {
+        libraryKey,
+        libraryLabel: String(reel?.library_label || ""),
+        groupId,
+        groupName: reel?.group_name == null ? "Uncategorized" : String(reel.group_name),
+        groupOrder: Number.isFinite(Number(reel?.group_order))
+          ? Number(reel.group_order)
+          : Number.MAX_SAFE_INTEGER,
+        items: [],
+      });
+    }
+    sections.get(key).items.push(reel);
+  }
+  return [...sections.values()]
+    .sort(
+      (first, second) =>
+        compareText(first.libraryLabel, second.libraryLabel)
+        || first.groupOrder - second.groupOrder
+        || compareText(first.groupName, second.groupName),
+    )
+    .map((section) => ({
+      ...section,
+      items: [...section.items].sort(
+        (first, second) =>
+          compareText(String(first.label || "").toLowerCase(), String(second.label || "").toLowerCase())
+          || compareText(String(first.lora_identity || ""), String(second.lora_identity || "")),
+      ),
+    }));
+}
+
+const demoReelTileMarkup = (reel) => {
+  const label = String(reel.label || reel.lora_identity || "");
+  const count = Number(reel.image_count) || 0;
+  // A LoRA that has no picture yet has a broken thumbnail rather than a wrong one, so it keeps
+  // a letter where the picture would be, the way a LoRA card without an image keeps its name.
+  const picture = reel.image_url
+    ? `<img src="${escape(reel.image_url)}" alt="" loading="lazy" />`
+    : `<span class="demo-reel-tile-letter" aria-hidden="true">${escape(label.charAt(0).toUpperCase())}</span>`;
+  return `<div class="demo-reel-tile"><button type="button" class="demo-reel-tile-open" data-action="open-collection" data-collection-id="${escape(reel.collection_id)}" aria-label="Open the Demo Reel for ${escape(label)}, ${count} ${count === 1 ? "image" : "images"}"><span class="demo-reel-tile-preview">${picture}</span><span class="demo-reel-tile-caption"><span class="demo-reel-tile-name" title="${escape(label)}">${escape(label)}</span><span class="demo-reel-tile-subject" title="${escape(reel.subject || "")}">${escape(reel.subject || "")}</span><span class="demo-reel-tile-count">${count} ${count === 1 ? "image" : "images"}</span></span></button></div>`;
+};
+
+export function demoReelIndexMarkup(reels, { status = "ready", message = null, sort = "group" } = {}) {
   if (status === "loading") {
     return '<section class="gallery-status" role="status"><h2>Loading Demo Reels…</h2><p>Images shared with every account will appear here.</p></section>';
   }
@@ -125,17 +198,26 @@ export function demoReelIndexMarkup(reels, { status = "ready", message = null } 
   if (!reels.length) {
     return '<section class="empty-gallery"><h2>No Demo Reels yet</h2><p>A Demo Reel is a set of images the appliance makes for one LoRA and shows to every account. An administrator turns them on from that LoRA in the LoRA library.</p></section>';
   }
-  const tiles = reels.map((reel) => {
-    const label = String(reel.label || reel.lora_identity || "");
-    const count = Number(reel.image_count) || 0;
-    // A LoRA that has no picture yet has a broken thumbnail rather than a wrong one, so it keeps
-    // a letter where the picture would be, the way a LoRA card without an image keeps its name.
-    const picture = reel.image_url
-      ? `<img src="${escape(reel.image_url)}" alt="" loading="lazy" />`
-      : `<span class="demo-reel-tile-letter" aria-hidden="true">${escape(label.charAt(0).toUpperCase())}</span>`;
-    return `<div class="demo-reel-tile"><button type="button" class="demo-reel-tile-open" data-action="open-collection" data-collection-id="${escape(reel.collection_id)}" aria-label="Open the Demo Reel for ${escape(label)}, ${count} ${count === 1 ? "image" : "images"}"><span class="demo-reel-tile-preview">${picture}</span><span class="demo-reel-tile-caption"><span class="demo-reel-tile-name" title="${escape(label)}">${escape(label)}</span><span class="demo-reel-tile-subject" title="${escape(reel.subject || "")}">${escape(reel.subject || "")}</span><span class="demo-reel-tile-count">${count} ${count === 1 ? "image" : "images"}</span></span></button></div>`;
-  }).join("");
-  return `<div class="demo-reel-index-heading"><h2>Demo Reels</h2><p>Images the appliance made for each LoRA, shared with every account.</p></div><div class="collection-grid demo-reel-grid">${tiles}</div>`;
+  // The choice between the two orders is only a choice while the payload carries groups to
+  // order by; a payload without them is the plain wall, with nothing to offer.
+  const grouped = reels.some((reel) => reel?.group_id != null);
+  const current = normalizeReelIndexSort(sort);
+  const control = grouped
+    ? `<div class="gallery-layout-control demo-reel-sort-control" role="group" aria-label="Demo Reel sort order">${REEL_INDEX_SORTS.map((value) => `<button type="button" data-action="set-reel-sort" data-reel-sort="${value}" aria-pressed="${value === current}" title="${REEL_INDEX_SORT_TITLES[value]}">${REEL_INDEX_SORT_LABELS[value]}</button>`).join("")}</div>`
+    : "";
+  const heading = `<div class="demo-reel-index-heading"><div class="demo-reel-index-heading-text"><h2>Demo Reels</h2><p>Images the appliance made for each LoRA, shared with every account.</p></div>${control}</div>`;
+  if (grouped && current === "group") {
+    // One library alone needs no label beside a group's name; a wall spanning several would
+    // otherwise repeat "Characters" twice with no way to tell the families apart.
+    const acrossLibraries = new Set(reels.map((reel) => reel.library_key)).size > 1;
+    const sections = reelIndexSections(reels).map((section) => {
+      const name = acrossLibraries ? `${section.libraryLabel} · ${section.groupName}` : section.groupName;
+      const count = section.items.length;
+      return `<section class="demo-reel-group" data-reel-library="${escape(section.libraryKey)}" data-reel-group="${escape(section.groupId)}" aria-label="${escape(name)}, ${count} ${count === 1 ? "image" : "images"}"><header class="prompt-group-header"><span class="demo-reel-group-name">${escape(name)}</span><span class="prompt-group-rule" aria-hidden="true"></span><span class="prompt-group-count">${count} ${count === 1 ? "image" : "images"}</span></header><div class="collection-grid demo-reel-grid">${section.items.map(demoReelTileMarkup).join("")}</div></section>`;
+    }).join("");
+    return `${heading}${sections}`;
+  }
+  return `${heading}<div class="collection-grid demo-reel-grid">${reels.map(demoReelTileMarkup).join("")}</div>`;
 }
 
 // A Demo Reel image is a gallery card with the reel's action row: the same media frame, rank chip,

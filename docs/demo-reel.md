@@ -4,9 +4,16 @@ A Demo Reel is browsed where every other image is browsed: in the main gallery.
 **Demo Reels** in the top bar lists the LoRAs that are being developed, each with the
 picture its reel already supplies for it, and choosing one opens that reel as the
 collection it is — the gallery's own cards, layouts, paging, selection, filters, photo
-viewer, and details dialog, with nothing reel-specific rebuilt behind them. Grouping
-does what the reel's own headings used to do: one slot's prompt, rendered across
-checkpoints, is one prompt run, so **Grouped** reads slot by slot and **By
+viewer, and details dialog, with nothing reel-specific rebuilt behind them. The list
+opens the way the LoRA dialog presents the library: the reels under their group
+headings, in the order the administrator placed the groups there, because the dialog is
+where the groups were placed and an index that re-sorted them alphabetically would
+contradict it. A browser that prefers the old wall keeps it: the index's own **By LoRA
+group / A–Z** control switches between the two, and the choice is kept in that browser
+alone. The order is never a guess — every entry of the index names its group and the
+position that group holds in the dialog's order, read from the same grouping the dialog
+reads. Grouping does what the reel's own headings used to do: one slot's prompt, rendered
+across checkpoints, is one prompt run, so **Grouped** reads slot by slot and **By
 checkpoint** reads model family by family, both of them the gallery's own layouts
 rather than a reel's imitation of one. A section is therefore headed the way the
 gallery heads it — what changed between the prompts, and how many images are in the

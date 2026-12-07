@@ -15,7 +15,9 @@ import {
   demoReelToolbarTools,
   expandDemoReelPrompt,
   moveDemoReelSlot,
+  normalizeReelIndexSort,
   reelForCollection,
+  reelIndexSections,
 } from "../src/demo-reels.mjs";
 import { createActivityReporter } from "../src/user-activity.mjs";
 
@@ -142,6 +144,10 @@ test("the index is a wall of LoRAs that leads into the gallery, and says what it
   // A LoRA without a picture gets its first letter rather than a broken thumbnail.
   assert.match(markup, /class="demo-reel-tile-letter" aria-hidden="true">B<\/span>/);
   assert.match(markup, /data-collection-id="col-b" aria-label="Open the Demo Reel for Beta, 0 images"/);
+  // A payload that names no groups is the plain wall: there is nothing to order by, so no
+  // choice is offered and nothing is sectioned.
+  assert.doesNotMatch(markup, /set-reel-sort/);
+  assert.doesNotMatch(markup, /demo-reel-group/);
   const single = demoReelIndexMarkup([{ ...reels[0], image_count: 1 }]);
   assert.match(single, /Open the Demo Reel for Alpha, 1 image"/);
   assert.match(single, /class="demo-reel-tile-count">1 image<\/span>/);
@@ -152,6 +158,97 @@ test("the index is a wall of LoRAs that leads into the gallery, and says what it
   const none = demoReelIndexMarkup([]);
   assert.match(none, /No Demo Reels yet/);
   assert.doesNotMatch(none, /demo-reel-tile"/);
+});
+
+test("the index opens in the LoRA dialog's group order, and can be asked for the alphabetical wall", () => {
+  // The dialog holds Characters ahead of Portraits even though the names sort the other way,
+  // which is the whole point: the index follows the dialog, not the alphabet.
+  const grouped = [
+    { library_key: "krea2", library_label: "Krea 2", lora_identity: "lr1_a", label: "Alpha", subject: "alpha", collection_id: "col-a", image_count: 1, image_url: null, can_manage: false, group_id: "g-portraits", group_name: "Portraits", group_order: 1 },
+    { library_key: "krea2", library_label: "Krea 2", lora_identity: "lr1_b", label: "Beta", subject: "beta", collection_id: "col-b", image_count: 0, image_url: null, can_manage: true, group_id: "g-characters", group_name: "Characters", group_order: 0 },
+    { library_key: "krea2", library_label: "Krea 2", lora_identity: "lr1_c", label: "Gamma", subject: "gamma", collection_id: "col-c", image_count: 2, image_url: null, can_manage: false, group_id: "uncategorized", group_name: "Uncategorized", group_order: 2 },
+  ];
+  const markup = demoReelIndexMarkup(grouped);
+  // The dialog's order: Characters, then Portraits, then Uncategorized.
+  assert.deepEqual(
+    [...markup.matchAll(/class="demo-reel-group-name">([^<]+)</g)].map((match) => match[1]),
+    ["Characters", "Portraits", "Uncategorized"],
+  );
+  assert.deepEqual(
+    [...markup.matchAll(/data-reel-group="([^"]+)"/g)].map((match) => match[1]),
+    ["g-characters", "g-portraits", "uncategorized"],
+  );
+  // Each section counts the reels under it, the way every other section header counts, and the
+  // tiles are the same tiles the wall uses.
+  assert.match(markup, /data-reel-group="g-characters"[\s\S]*?class="prompt-group-count">1 image</);
+  assert.match(markup, /class="demo-reel-tile-open" data-action="open-collection" data-collection-id="col-b"/);
+  // The choice is offered beside the heading, with the dialog's order the one that is pressed.
+  assert.match(markup, /aria-label="Demo Reel sort order"/);
+  assert.match(markup, /data-action="set-reel-sort" data-reel-sort="group" aria-pressed="true"/);
+  assert.match(markup, /data-action="set-reel-sort" data-reel-sort="alpha" aria-pressed="false"/);
+  // A–Z keeps every tile and drops the headings, and says which order is now pressed.
+  const wall = demoReelIndexMarkup(grouped, { sort: "alpha" });
+  assert.doesNotMatch(wall, /demo-reel-group"/);
+  assert.match(wall, /data-reel-sort="group" aria-pressed="false"/);
+  assert.match(wall, /data-reel-sort="alpha" aria-pressed="true"/);
+  assert.match(wall, /class="demo-reel-tile-open" data-action="open-collection" data-collection-id="col-c"/);
+  // Within a group the LoRAs stay alphabetical, as the server lists them.
+  const renamed = grouped.map((reel) => (reel.label === "Alpha"
+    ? { ...reel, label: "Aaa", group_id: "g-portraits" }
+    : reel));
+  const sections = reelIndexSections(renamed);
+  assert.equal(sections.find((section) => section.groupId === "g-portraits").items[0].label, "Aaa");
+  // Two families label each section with its family, so groups of the same name stay apart and
+  // the families keep the alphabetical order the wall already uses.
+  const twoFamilies = demoReelIndexMarkup([
+    grouped[1],
+    { ...grouped[1], library_key: "other", library_label: "Other", collection_id: "col-d" },
+  ]);
+  assert.deepEqual(
+    [...twoFamilies.matchAll(/class="demo-reel-group-name">([^<]+)</g)].map((match) => match[1]),
+    ["Krea 2 · Characters", "Other · Characters"],
+  );
+  // An entry that names no group at all is not lost: it joins Uncategorized rather than vanish.
+  const nameless = demoReelIndexMarkup(grouped.map((reel, index) => (index === 0
+    ? { ...reel, group_id: undefined, group_name: undefined, group_order: undefined }
+    : reel)));
+  assert.match(nameless, /data-reel-library="krea2" data-reel-group="uncategorized"[^>]*aria-label="Uncategorized, 2 images/);
+});
+
+test("the section order follows the dialog: libraries alphabetical, groups by their held order", () => {
+  const reel = (overrides) => ({
+    library_key: "krea2", library_label: "Krea 2", lora_identity: "x", label: "Alpha", subject: "alpha",
+    collection_id: "col", image_count: 0, image_url: null, can_manage: false,
+    group_id: "g", group_name: "G", group_order: 0,
+    ...overrides,
+  });
+  const sections = reelIndexSections([
+    reel({ lora_identity: "b", label: "Later", group_id: "g-later", group_name: "Later", group_order: 2 }),
+    reel({ lora_identity: "a", label: "Alpha", group_id: "g-first", group_name: "First", group_order: 0 }),
+    reel({ library_key: "aaa", library_label: "Aaa family", lora_identity: "c", label: "Gamma", group_id: "g-aaa", group_name: "AAA", group_order: 1 }),
+    reel({ lora_identity: "d", label: "Delta", group_id: "g-first", group_name: "First", group_order: 0 }),
+  ]);
+  // The family that sorts first leads; within it the dialog's order decides, not the alphabet;
+  // reels of one group stay together, alphabetical inside it.
+  assert.deepEqual(sections.map((section) => [section.libraryLabel, section.groupName, section.items.map((item) => item.label)]), [
+    ["Aaa family", "AAA", ["Gamma"]],
+    ["Krea 2", "First", ["Alpha", "Delta"]],
+    ["Krea 2", "Later", ["Later"]],
+  ]);
+  // An entry without a group name or order lands in Uncategorized instead of disappearing.
+  const fallback = reelIndexSections([reel({ group_id: undefined, group_name: undefined, group_order: undefined })]);
+  assert.equal(fallback.length, 1);
+  assert.equal(fallback[0].groupName, "Uncategorized");
+  assert.equal(fallback[0].groupOrder, Number.MAX_SAFE_INTEGER);
+});
+
+test("the sort choice normalizes to the dialog's order, which is the default", () => {
+  assert.equal(normalizeReelIndexSort("alpha"), "alpha");
+  assert.equal(normalizeReelIndexSort("group"), "group");
+  assert.equal(normalizeReelIndexSort("checkpoints"), "group");
+  assert.equal(normalizeReelIndexSort(""), "group");
+  assert.equal(normalizeReelIndexSort(undefined), "group");
+  assert.equal(normalizeReelIndexSort(null), "group");
 });
 
 const reelGeneration = (manage) => ({

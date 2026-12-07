@@ -1069,3 +1069,67 @@ def test_the_reel_index_lists_what_is_being_developed_for_whomever_is_looking(re
     assert identity not in [item["lora_identity"] for item in client.get("/api/demo-reels").json()]
     assert images(client, collection_id) == []
     assert client.get(f"{path}/status").status_code == 200
+
+
+def test_the_reel_index_carries_each_reel_s_dialog_group_and_its_position(reel_client):
+    client, detail, _, user_cookie = reel_client
+    configure(client, detail)
+    tick(client)
+    headers = {"X-CSRF-Token": csrf(client)}
+    original = client.get("/api/lora-library/krea2/groups").json()
+    assert len(original["assignments"]) == 2
+    # Two groups whose names sort against the order they were created in, so the index cannot
+    # accidentally look like it honours the dialog without carrying the dialog's own order.
+    first = client.post(
+        "/api/admin/lora-library/krea2/groups",
+        json={"revision": original["revision"], "name": "Portraits"},
+        headers=headers,
+    ).json()
+    portraits = first["groups"][0]["id"]
+    second = client.post(
+        "/api/admin/lora-library/krea2/groups",
+        json={"revision": first["revision"], "name": "Characters"},
+        headers=headers,
+    ).json()
+    characters = second["groups"][0]["id"]
+    revision = second["revision"]
+    entries = client.get("/api/demo-reels").json()
+    identities = {item["label"]: item["lora_identity"] for item in entries}
+    assert set(identities) == {"Alpha", "Beta"}
+    for label, group in [("Alpha", characters), ("Beta", portraits)]:
+        assigned = client.put(
+            f"/api/admin/lora-library/krea2/group-memberships/{identities[label]}",
+            json={"revision": revision, "group_id": group},
+            headers=headers,
+        )
+        assert assigned.status_code == 200, assigned.text
+        revision = assigned.json()["revision"]
+    entries = {item["label"]: item for item in client.get("/api/demo-reels").json()}
+    # Every entry names the group the LoRA dialog shows its reel under, and where that group
+    # stands in the dialog's order. With no order of its own the dialog sorts alphabetically,
+    # so Characters comes before Portraits.
+    assert entries["Alpha"]["group_id"] == characters
+    assert entries["Alpha"]["group_name"] == "Characters"
+    assert entries["Alpha"]["group_order"] == 0
+    assert entries["Beta"]["group_id"] == portraits
+    assert entries["Beta"]["group_name"] == "Portraits"
+    assert entries["Beta"]["group_order"] == 1
+    # The list itself stays alphabetical; the dialog's order travels with the entries.
+    assert [item["label"] for item in client.get("/api/demo-reels").json()] == ["Alpha", "Beta"]
+    # An explicit dialog order wins: move Portraits ahead of Characters and the index follows.
+    reordered = client.put(
+        "/api/admin/lora-library/krea2/group-order",
+        json={"revision": revision, "group_ids": [portraits, characters, "uncategorized"]},
+        headers=headers,
+    )
+    assert reordered.status_code == 200, reordered.text
+    entries = {item["label"]: item for item in client.get("/api/demo-reels").json()}
+    assert entries["Beta"]["group_order"] == 0
+    assert entries["Alpha"]["group_order"] == 1
+    # The groups are shared reading, so an ordinary account sees the same names and positions.
+    restore_cookie(client, user_cookie)
+    entries = client.get("/api/demo-reels").json()
+    assert {item["label"]: item["group_name"] for item in entries} == {
+        "Alpha": "Characters",
+        "Beta": "Portraits",
+    }

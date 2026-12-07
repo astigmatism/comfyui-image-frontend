@@ -792,3 +792,85 @@ test("a prompt slot's own buttons reorder it and delete it after asking", async 
   expect((await (await page.request.get("/api/admin/demo-reels")).json()).slots).toEqual(savedSlots);
   await picker.getByRole("button", { name: "Cancel", exact: true }).click();
 });
+
+// The index is where the dialog's groups become visible to everyone: the reels open under their
+// group headings, in the order the dialog holds them, and the alphabetical wall stays one click
+// away for the browser that prefers it.
+test("the index opens in the LoRA dialog's group order, and the alphabetical wall stays for the browser that asks", async ({ page }) => {
+  const session = await signIn(page);
+  const headers = { "X-CSRF-Token": session.csrf_token };
+  // Every LoRA in the family gets a reel, so the index has more than one to group.
+  let detail;
+  for (const source of await (await page.request.get("/api/workflows")).json()) {
+    const candidate = await (await page.request.get(`/api/workflows/${source.source_key}`)).json();
+    if (candidate.interface.inputs.some((control) => control.type === "lora_stack")) { detail = candidate; break; }
+  }
+  expect(detail).toBeTruthy();
+  const control = detail.interface.inputs.find((entry) => entry.type === "lora_stack");
+  expect(control.items.length).toBeGreaterThanOrEqual(2);
+  for (const item of control.items) {
+    const response = await page.request.put(`/api/admin/lora-library/krea2/demo-reel/${item.lora_identity}`, { headers, data: { enabled: true } });
+    expect(response.ok(), await response.text()).toBe(true);
+  }
+  // The LoRAs are placed under groups whose names sort against the order they were created in,
+  // so the index cannot look like it follows the dialog without actually carrying the order.
+  const before = await (await page.request.get("/api/lora-library/krea2/groups")).json();
+  const first = await (await page.request.post("/api/admin/lora-library/krea2/groups", { headers, data: { revision: before.revision, name: "Portraits" } })).json();
+  const portraits = first.groups[0].id;
+  const second = await (await page.request.post("/api/admin/lora-library/krea2/groups", { headers, data: { revision: first.revision, name: "Characters" } })).json();
+  const characters = second.groups[0].id;
+  let revision = second.revision;
+  const identities = Object.fromEntries(
+    (await (await page.request.get("/api/demo-reels")).json()).map((entry) => [entry.label, entry.lora_identity]),
+  );
+  expect(Object.keys(identities).sort()).toEqual(["Alpha", "Beta"]);
+  for (const [label, group] of [["Alpha", characters], ["Beta", portraits]]) {
+    const assigned = await page.request.put(`/api/admin/lora-library/krea2/group-memberships/${identities[label]}`, { headers, data: { revision, group_id: group } });
+    expect(assigned.ok(), await assigned.text()).toBe(true);
+    revision = (await assigned.json()).revision;
+  }
+  try {
+    await page.goto("/");
+    await page.getByRole("button", { name: "Demo Reels", exact: true }).click();
+    await expect(page).toHaveURL(/#\/reels$/);
+    // The dialog's order: Characters holds Alpha and comes first, Portraits holds Beta. The
+    // alphabet would have said otherwise, which is the point.
+    const sections = page.locator("#gallery .demo-reel-group");
+    await expect(sections).toHaveCount(2);
+    await expect(sections.locator(".demo-reel-group-name")).toHaveText(["Characters", "Portraits"]);
+    await expect(sections.first().locator(".demo-reel-tile-name")).toHaveText(["Alpha"]);
+    await expect(sections.nth(1).locator(".demo-reel-tile-name")).toHaveText(["Beta"]);
+    await expect(sections.first().locator(".prompt-group-count")).toHaveText("1 image");
+    await expect(page.locator('[data-reel-sort="group"]')).toHaveAttribute("aria-pressed", "true");
+    await expect(page.locator('[data-reel-sort="alpha"]')).toHaveAttribute("aria-pressed", "false");
+    // The alphabetical wall is one click away, and keeps every tile.
+    await page.locator('[data-reel-sort="alpha"]').click();
+    await expect(sections).toHaveCount(0);
+    await expect(page.locator("#gallery .demo-reel-tile-open")).toHaveCount(2);
+    await expect(page.locator('[data-reel-sort="alpha"]')).toHaveAttribute("aria-pressed", "true");
+    // The choice belongs to the browser: a reload comes back to the wall it asked for.
+    await page.reload();
+    await expect(page.locator("#gallery .demo-reel-tile-open")).toHaveCount(2);
+    await expect(page.locator("#gallery .demo-reel-group")).toHaveCount(0);
+    await expect(page.locator('[data-reel-sort="alpha"]')).toHaveAttribute("aria-pressed", "true");
+    // An explicit order placed in the dialog decides the index: Portraits to the front. The
+    // index is read once per visit, so the visit ends and a new one begins to see it.
+    const reordered = await page.request.put("/api/admin/lora-library/krea2/group-order", { headers, data: { revision, group_ids: [portraits, characters, "uncategorized"] } });
+    expect(reordered.ok(), await reordered.text()).toBe(true);
+    revision = (await reordered.json()).revision;
+    await page.reload();
+    await expect(page.locator("#gallery .demo-reel-tile-open")).toHaveCount(2);
+    await page.locator('[data-reel-sort="group"]').click();
+    await expect(sections.locator(".demo-reel-group-name")).toHaveText(["Portraits", "Characters"]);
+    await expect(sections.first().locator(".demo-reel-tile-name")).toHaveText(["Beta"]);
+  } finally {
+    // The library is left as the suite found it: the groups gone and Beta out of the reel.
+    let grouping = await (await page.request.get("/api/lora-library/krea2/groups")).json();
+    for (const group of [...grouping.groups].reverse()) {
+      if (group.id === "uncategorized") continue;
+      const removed = await page.request.delete(`/api/admin/lora-library/krea2/groups/${group.id}`, { headers, data: { revision: grouping.revision } });
+      if (removed.ok()) grouping = await removed.json();
+    }
+    await page.request.put(`/api/admin/lora-library/krea2/demo-reel/${identities.Beta}`, { headers, data: { enabled: false } }).catch(() => {});
+  }
+});

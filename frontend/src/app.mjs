@@ -6,7 +6,9 @@ import {
   demoReelRerunApi,
   demoReelRerunScope,
   demoReelStatusStripMarkup,
+  normalizeReelIndexSort,
   reelForCollection,
+  REEL_INDEX_SORT_STORAGE_KEY,
 } from "./demo-reels.mjs";
 import { installActivityReporting } from "./user-activity.mjs";
 import { defaultSourceKey, promptSourceDraft, PROMPT_SUBJECT_INPUT_ID, reconcileSourceKey, promptRuntimeId, promptRuntimeError } from "./prompt-routing.mjs";
@@ -286,6 +288,9 @@ const state = {
   reelsStatus: "idle",
   reelsMessage: null,
   reelsIndex: false,
+  // The order the index opens in: the LoRA dialog's groups under their headings, or the plain
+  // alphabetical wall. A browser's choice, kept in this browser alone like the gallery layout.
+  reelSort: "group",
   reel: null,
   // The status payload is the strip's whole subject: what the reel is doing, what it still owes,
   // and the revision an administrator's pause or resume has to quote.
@@ -886,6 +891,7 @@ async function handleClick(event) {
       if (!isReelsRoute()) window.history.pushState(null, "", reelsRouteHash);
       void showReelsIndex();
     }
+    else if (action === "set-reel-sort") updateReelSort(target.dataset.reelSort);
     else if (action === "retry-demo-reels") void loadReels();
     else if (action === "demo-reel-settings") openReelSettings();
     else if (action === "demo-reel-pause") await demoReelAction("pause");
@@ -3101,6 +3107,7 @@ async function enterApplication() {
   state.collectionsMessage = null;
   setGalleryRoute(collectionIdFromHash());
   restoreStoredGalleryView();
+  state.reelSort = normalizeReelIndexSort(readStoredItem(REEL_INDEX_SORT_STORAGE_KEY));
   state.favoritesMode = "all";
   state.excludedCheckpointRanks = [];
   state.galleryStatus = "loading";
@@ -6427,11 +6434,14 @@ function renderGallery() {
   const gallery = document.querySelector("#gallery");
   if (!gallery) return;
   // The reel index owns the viewport the grid normally fills, and nothing of the grid's own -
-  // cards, folder tiles, the paging sentinel - is part of it.
+  // cards, folder tiles, the paging sentinel - is part of it. Its groups are sections of the
+  // gallery, so the block a section layout needs is set here too.
   if (state.reelsIndex) {
+    gallery.classList.toggle("has-demo-reel-groups", state.reelSort === "group");
     galleryHover.preserveDuring(() => reconcileGallery(gallery, demoReelIndexMarkup(state.reels, {
       status: state.reelsStatus,
       message: state.reelsMessage,
+      sort: state.reelSort,
     })));
     const sentinel = document.querySelector("#gallery-sentinel");
     if (sentinel) sentinel.hidden = true;
@@ -8089,6 +8099,17 @@ function restoreStoredGalleryView() {
   const view = storedGalleryView() || { layout: "grouped", scale: DEFAULT_GALLERY_SCALE };
   state.galleryLayout = view.layout;
   state.galleryScale = view.scale;
+}
+
+// The order the Demo Reels index opens in belongs to the browser that chose it, like the gallery
+// layout: a returning browser sees the wall the way it last asked to see it. The dialog's groups
+// are the default, because the dialog is where the groups were placed.
+function updateReelSort(value) {
+  const sort = normalizeReelIndexSort(value);
+  if (sort === state.reelSort) return;
+  state.reelSort = sort;
+  writeStoredItem(REEL_INDEX_SORT_STORAGE_KEY, sort);
+  renderGallery();
 }
 
 function updateGalleryLayout(value, persist = false) {

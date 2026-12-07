@@ -45,7 +45,7 @@ from ..models import (
 )
 from ..schemas import GenerationCreate, SourceRevision
 from .demo_reel_activity import IDLE_SECONDS, SYSTEM_OWNER_ID, record_activity
-from .lora_groups import grouping
+from .lora_groups import UNCATEGORIZED, grouping
 from .lora_images import image_url, image_version, library_rows
 from .lora_library import Library, LibraryMember, catalog_identities, libraries, library_key
 from .lora_thumbnails import refresh as refresh_thumbnails
@@ -1166,6 +1166,12 @@ class DemoReelService:
         entries: list[dict[str, Any]] = []
         for key, library in self._libraries(session).items():
             identities = catalog_identities(library.canonical)
+            # The index stays alphabetical on the server, but a browser that wants the LoRA
+            # dialog's order needs each entry's group and that group's position in the dialog.
+            # This is the same grouping() the dialog reads, so the two cannot drift apart.
+            groups = grouping(session, key, identities.values())
+            group_order = {group["id"]: index for index, group in enumerate(groups["groups"])}
+            group_names = {group["id"]: group["name"] for group in groups["groups"]}
             for item in library.canonical:
                 identity = identities.get(str(item["id"]))
                 if identity is None:
@@ -1174,6 +1180,7 @@ class DemoReelService:
                 if reel is None:
                     continue
                 picture = pictures.get(identity)
+                assigned = groups["assignments"].get(identity) or UNCATEGORIZED
                 entries.append(
                     {
                         "library_key": key,
@@ -1189,6 +1196,9 @@ class DemoReelService:
                             else None
                         ),
                         "can_manage": admin,
+                        "group_id": assigned,
+                        "group_name": group_names.get(assigned, "Uncategorized"),
+                        "group_order": group_order.get(assigned, len(group_order)),
                     }
                 )
         return sorted(
