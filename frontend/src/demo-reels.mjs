@@ -220,10 +220,13 @@ export function demoReelIndexMarkup(reels, { status = "ready", message = null, s
   return `${heading}<div class="collection-grid demo-reel-grid">${reels.map(demoReelTileMarkup).join("")}</div>`;
 }
 
-// A Demo Reel image is a gallery card with the reel's action row: the same media frame, rank chip,
-// hover scrim and reveal as a personal card, and the same selection control, plus the two things
-// only the account that owns the appliance may do to an image every account is looking at. Copying
-// one into your own folder is not one of them: select it and copy it, as in any other folder.
+// A Demo Reel image is a gallery card with the reel's action row: the same media frame, hover scrim
+// and selection control as a personal card, plus the two things only the account that owns the
+// appliance may do to an image every account is looking at. The one thing the reel does differently
+// is its caption: the card names its checkpoint in a strip under the picture rather than hiding the
+// name behind a hover, because inside a prompt slot the checkpoints are the only difference between
+// neighboring images. Copying one into your own folder is not an appliance act: select it and copy
+// it, as in any other folder.
 export function demoReelCardActionsMarkup(generation, { canManage = false } = {}) {
   const control = (action, label, glyph) => `<button type="button" class="reel-action-button ${action}-button" data-action="${action}" data-generation-id="${escape(generation.id)}" aria-label="${escape(label)}" title="${escape(label)}">${glyph}</button>`;
   return `<div class="card-actions card-hover-reveal demo-reel-card-actions" role="group" aria-label="Demo Reel image actions">${galleryCardControlsMarkup(generation)}${control("rerun-generation", "Re-run prompt", icon("rerun"))}${cardSelectButtonMarkup(generation)}${canManage ? control("reel-regenerate", "Regenerate this image", icon("retry")) : ""}${canManage ? deleteGenerationButtonMarkup(generation) : ""}</div>`;

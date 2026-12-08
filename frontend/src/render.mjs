@@ -1647,12 +1647,14 @@ export function galleryMarkup(
     hideThumbnails = false,
     checkpointTiers = {},
     actionsMarkup = cardActionsMarkup,
+    checkpointCaption = "reveal",
     emptyMarkup = null,
   } = {},
 ) {
-  // A Demo Reel is an ordinary collection wearing the gallery's own cards, and the only thing the
-  // reel adds is the action row those cards carry.
-  const cardMarkup = (generation) => galleryCardMarkup(generation, { hideThumbnail: hideThumbnails, checkpointTiers, actionsMarkup });
+  // A Demo Reel is an ordinary collection wearing the gallery's own cards. What the reel adds is the
+  // action row those cards carry and a caption strip that names each picture's checkpoint without a
+  // hover, because inside a prompt slot the checkpoints are the only difference between neighbors.
+  const cardMarkup = (generation) => galleryCardMarkup(generation, { hideThumbnail: hideThumbnails, checkpointTiers, actionsMarkup, checkpointCaption });
   const tiles = collections
     .filter((collection) => (collection.parent_id ?? null) === currentCollectionId)
     .map((collection) => collectionTileMarkup(collection))
@@ -1901,7 +1903,7 @@ export function collectionThumbnailsHidden(collections, collectionId) {
   return collections.find((collection) => collection?.id === collectionId)?.previews_enabled === false;
 }
 
-export function galleryCardMarkup(generation, { hideThumbnail = false, checkpointTiers = {}, actionsMarkup = cardActionsMarkup } = {}) {
+export function galleryCardMarkup(generation, { hideThumbnail = false, checkpointTiers = {}, actionsMarkup = cardActionsMarkup, checkpointCaption = "reveal" } = {}) {
   const artifact = generation.display_artifact;
   const hasImage = artifact?.kind === "image";
   const thumbnailHidden = Boolean(hasImage && hideThumbnail);
@@ -1920,9 +1922,20 @@ export function galleryCardMarkup(generation, { hideThumbnail = false, checkpoin
   const imageCount = generation.image_count ?? (finalCount > 0 ? finalCount : generation.artifact_count ?? 0);
   const count = imageCount > 1 ? `<div class="batch-count${generation.status === "succeeded" ? " card-hover-reveal" : ""}" aria-label="${imageCount} images">${imageCount}</div>` : "";
   const checkpointName = generationCheckpointLabel(generation);
-  const checkpoint = checkpointName
-    ? `<span class="card-checkpoint card-hover-reveal" title="${escapeHtml(checkpointName)}">${generation.checkpoint_id ? checkpointRankMarkup(checkpointRank(generation.checkpoint_id, checkpointTiers)) : ""}<span class="checkpoint-name">${escapeHtml(checkpointName)}</span></span>`
-    : "";
+  const checkpointRankChip = generation.checkpoint_id ? checkpointRankMarkup(checkpointRank(generation.checkpoint_id, checkpointTiers)) : "";
+  // A reel's wall is ordered prompt-slot first and checkpoint rank second, so inside a slot the
+  // checkpoints are the only difference between neighboring images. A reel's card therefore captions
+  // itself in a slim strip under the picture rather than hiding the name behind a hover: the strip
+  // sits outside the media frame, so the hover scrim and the action row never cover it, and the
+  // picture keeps the whole frame. A card with no checkpoint label draws neither.
+  const checkpointCaptionStrip =
+    checkpointCaption === "strip" && checkpointName
+      ? `<div class="card-caption-strip">${checkpointRankChip}<span class="checkpoint-name">${escapeHtml(checkpointName)}</span></div>`
+      : "";
+  const checkpoint =
+    checkpointCaption !== "strip" && checkpointName
+      ? `<span class="card-checkpoint card-hover-reveal" title="${escapeHtml(checkpointName)}">${checkpointRankChip}<span class="checkpoint-name">${escapeHtml(checkpointName)}</span></span>`
+      : "";
   const width = positiveNumber(generation.expected_width) || positiveNumber(artifact?.width);
   const height = positiveNumber(generation.expected_height) || positiveNumber(artifact?.height);
   const aspectStyle = width && height ? ` style="--gallery-media-aspect: ${width} / ${height}"` : "";
@@ -1941,6 +1954,7 @@ export function galleryCardMarkup(generation, { hideThumbnail = false, checkpoin
       </div>
       ${cancel}
     </div>
+    ${checkpointCaptionStrip}
   </article>`;
 }
 

@@ -6495,9 +6495,11 @@ function renderGallery() {
       ordered,
       hideThumbnails: currentViewHidesThumbnails(),
       checkpointTiers: state.checkpointTiers,
-      // A reel's cards are the gallery's cards with the reel's action row, and an empty reel
-      // explains itself rather than inviting the viewer to move cards into someone else's folder.
+      // A reel's cards are the gallery's cards with the reel's action row and a caption strip, and
+      // an empty reel explains itself rather than inviting the viewer to move cards into
+      // someone else's folder.
       actionsMarkup: galleryCardActions(),
+      checkpointCaption: galleryCardCaption(),
       emptyMarkup: state.reel && !galleryFilterActive(state) ? demoReelEmptyMarkup(state.reelStatus) : null,
     }));
   });
@@ -6781,10 +6783,16 @@ function galleryCardActions() {
   return (generation) => demoReelCardActionsMarkup(generation, { canManage });
 }
 
+// A reel's cards caption themselves in a strip under the picture; a personal folder keeps the
+// hover reveal. The wall and the live reconcile have to agree on which one a card is wearing.
+function galleryCardCaption() {
+  return state.reel ? "strip" : "reveal";
+}
+
 function upsertGalleryCard(generation) {
   const card = document.querySelector(`#gallery [data-gallery-card="generation"][data-generation-id="${CSS.escape(generation.id)}"]`);
   if (!card) { renderGallery(); return; }
-  galleryHover.preserveDuring(() => reconcileGalleryCard(card, galleryCardMarkup(generation, { hideThumbnail: currentViewHidesThumbnails(), checkpointTiers: state.checkpointTiers, actionsMarkup: galleryCardActions() })));
+  galleryHover.preserveDuring(() => reconcileGalleryCard(card, galleryCardMarkup(generation, { hideThumbnail: currentViewHidesThumbnails(), checkpointTiers: state.checkpointTiers, actionsMarkup: galleryCardActions(), checkpointCaption: galleryCardCaption() })));
   gallerySelection?.sync();
 }
 

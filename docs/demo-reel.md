@@ -22,7 +22,12 @@ newest image never sits at the top merely because it was made last. The wall is 
 fixed order and headed by the slots it is made of: one section per prompt slot, titled the way
 the settings title the slot — and "Prompt N" for a slot left unnamed — with the run's count
 beside it and the slot's checkpoints in the reel's checkpoint order beneath it, so consecutive
-images sharing a prompt are one slot's checkpoints under one heading. The gallery's own layout
+images sharing a prompt are one slot's checkpoints under one heading. Because those neighbors
+differ only by the model that made them, a reel's card captions itself in a slim strip under its
+picture: the rank chip and the checkpoint name on the card's own surface, readable without a
+hover, sitting outside the media frame so the hover scrim and the action row never cover it. A
+card with no checkpoint name draws no strip, and a personal folder keeps its hover reveal — the
+strip is the reel's, not the gallery's. The gallery's own layout
 controls step aside while a reel is on screen, because the reel, not the browser, decides the
 order; a browser's stored layout choice is never rewritten and is waiting for the viewer when
 they walk back to a folder. Paging reads that same fixed order, and the classic header still

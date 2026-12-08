@@ -397,7 +397,13 @@ test("a Demo Reel is browsed in the main gallery, and a shared image offers only
   // The images are the gallery's own cards, read through the gallery's own paged endpoint.
   const first = cardOf(page, "reel-0");
   await expect(first.locator(".card-media img")).toHaveAttribute("data-thumbnail-state", "ready");
-  await expect(first.locator(".checkpoint-name")).toHaveText("Flux Dev");
+  // A reel's card captions itself: the checkpoint name and its rank sit in a strip under the
+  // picture, readable without a hover, and the hover reveal is gone so the name is never shown
+  // twice on one card.
+  await expect(first.locator(".card-caption-strip")).toBeVisible();
+  await expect(first.locator(".card-caption-strip .checkpoint-name")).toHaveText("Flux Dev");
+  await expect(first.locator(".card-caption-strip .checkpoint-rank")).toHaveClass(/checkpoint-tier-/);
+  await expect(first.locator(".card-checkpoint")).toHaveCount(0);
   // The reel's wall is read in the reel's own fixed order - prompt slot first, then the reel's
   // checkpoint order - and headed by the slots it is made of: one section per prompt slot, titled
   // the way the settings title the slot (and "Prompt 2" for the one they left unnamed), with the
@@ -470,6 +476,12 @@ test("a Demo Reel is browsed in the main gallery, and a shared image offers only
   // The personal gallery is exactly where it was, and the reel never joined it.
   await expect(page.locator("#gallery")).toContainText("My folder");
   await expect(page.locator(`#gallery [data-collection-id="${reelCollection}"]`)).toHaveCount(0);
+  // A personal folder keeps the hover reveal: no caption strip at rest, and the checkpoint waits
+  // for a pointer rather than sitting on the card's surface.
+  const own = cardOf(page, "own-0");
+  await expect(own).toBeVisible();
+  await expect(own.locator(".card-caption-strip")).toHaveCount(0);
+  await expect(own.locator(".card-checkpoint")).toHaveCSS("opacity", "0");
   // On a phone the strip is one band above the grid rather than a panel that eats the screen.
   await page.setViewportSize({ width: 390, height: 844 });
   await page.evaluate((id) => { window.location.hash = `#/c/${id}`; }, reelCollection);

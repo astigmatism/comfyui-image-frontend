@@ -1392,6 +1392,25 @@ code {
   text-shadow: 0 1px 3px rgb(0 0 0 / 65%);
 }
 
+/* A reel's card captions itself under the picture: the rank chip and the checkpoint name on the
+   card's own surface, so nothing covers the picture and the name never hides behind a hover. The
+   strip is one line at every card width; a long name ellipsizes through .checkpoint-name. */
+.card-caption-strip {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  padding: 8px 11px;
+  background: var(--surface-1);
+  border-top: 1px solid var(--border);
+}
+
+.card-caption-strip .checkpoint-name {
+  color: var(--text-soft);
+  font-size: 0.8rem;
+  font-weight: 650;
+}
+
 .card-media-frame:has(.card-cancel-button) .card-checkpoint {
   right: 126px;
 }

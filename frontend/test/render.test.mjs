@@ -1732,6 +1732,35 @@ test("gallery overlays show only checkpoint metadata and keep details accessible
   assert.match(detailMarkup(base), /Generation time: 1m 30s/);
 });
 
+test("a reel card captions its checkpoint in a strip under the picture, never behind a hover", () => {
+  const identity = `cp1_${"a".repeat(64)}`;
+  const base = {
+    id: "reel-1",
+    status: "succeeded",
+    checkpoint_label: "Moody Krea 2 V5 BF16",
+    checkpoint_id: identity,
+    display_artifact: { kind: "image", content_url: "/api/artifacts/current/content" },
+  };
+  const tiers = { A: [identity] };
+  const strip = galleryCardMarkup(base, { checkpointCaption: "strip", checkpointTiers: tiers });
+  assert.match(strip, /class="card-caption-strip"><span class="checkpoint-rank checkpoint-tier-A"[^>]*><span>A<\/span><\/span><span class="checkpoint-name">Moody Krea 2 V5 BF16<\/span><\/div>/);
+  assert.doesNotMatch(strip, /card-checkpoint/);
+  // The strip sits outside the media frame, so the hover scrim and action row never cover it.
+  assert.match(strip, /<\/div>\s*<div class="card-caption-strip">/);
+  // A card with no checkpoint label draws neither the strip nor the hover overlay.
+  const unlabeled = galleryCardMarkup({ ...base, checkpoint_label: "" }, { checkpointCaption: "strip", checkpointTiers: tiers });
+  assert.doesNotMatch(unlabeled, /card-caption-strip/);
+  assert.doesNotMatch(unlabeled, /card-checkpoint/);
+  // A label without a checkpoint identity names the checkpoint without a rank chip.
+  const unkeyed = galleryCardMarkup({ ...base, checkpoint_id: null }, { checkpointCaption: "strip", checkpointTiers: tiers });
+  assert.match(unkeyed, /class="card-caption-strip"><span class="checkpoint-name">Moody Krea 2 V5 BF16<\/span>/);
+  assert.doesNotMatch(unkeyed, /checkpoint-rank/);
+  // The reveal default a personal folder wears is untouched by the strip option.
+  const reveal = galleryCardMarkup(base, { checkpointTiers: tiers });
+  assert.match(reveal, /class="card-checkpoint card-hover-reveal"/);
+  assert.doesNotMatch(reveal, /card-caption-strip/);
+});
+
 test("generation duration uses only whole minutes and seconds", () => {
   assert.equal(formatGenerationDuration(0), "0s");
   assert.equal(formatGenerationDuration(29.6), "30s");
