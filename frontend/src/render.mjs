@@ -1663,8 +1663,11 @@ export function galleryMarkup(
   // every other view is re-sorted newest-first.
   const flatCards = () => (ordered ? generations : sortGenerationsNewestFirst(generations)).map(cardMarkup).join("");
   // Three layouts of one card set: prompt sections, one plain grid, and sections by the generation
-  // source that produced each card. All three keep the same newest-first card order inside them.
-  const cards = classic ? `<div class="classic-gallery-grid">${flatCards()}</div>`
+  // source that produced each card. All three keep the same newest-first card order inside them,
+  // except a reel's ordered wall, which keeps the order it is given and heads its sections with
+  // the prompt slots it is made of.
+  const cards = classic ? (ordered && promptGroups ? promptGroupsMarkup(generations, cardMarkup, { ...promptGroups, ordered })
+    : `<div class="classic-gallery-grid">${flatCards()}</div>`)
     : checkpointGroups ? checkpointGroupsMarkup(generations, cardMarkup, checkpointGroups)
     : promptGroups ? promptGroupsMarkup(generations, cardMarkup, promptGroups) : flatCards();
   if (status === "loading") {

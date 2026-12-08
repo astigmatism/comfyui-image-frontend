@@ -18,12 +18,15 @@ slot the reel's checkpoint order, which is the rating account's A-then-B ranking
 is a property of the reel and never of acceptance: a checkpoint graded later slides its
 images into their rank position inside every slot, one taken off the developed list leaves
 the rest exactly where they were, and re-ranking the grades moves the wall with them, so the
-newest image never sits at the top merely because it was made last. The wall is one flat
-grid — consecutive images sharing a prompt are that slot's checkpoints — and the gallery's
-own layout controls step aside while a reel is on screen, because the reel, not the browser,
-decides the order; a browser's stored layout choice is never rewritten and is waiting for the
-viewer when they walk back to a folder. Paging reads that same fixed order, and the classic
-header still counts the view and selects all of it.
+newest image never sits at the top merely because it was made last. The wall is read in that
+fixed order and headed by the slots it is made of: one section per prompt slot, titled the way
+the settings title the slot — and "Prompt N" for a slot left unnamed — with the run's count
+beside it and the slot's checkpoints in the reel's checkpoint order beneath it, so consecutive
+images sharing a prompt are one slot's checkpoints under one heading. The gallery's own layout
+controls step aside while a reel is on screen, because the reel, not the browser, decides the
+order; a browser's stored layout choice is never rewritten and is waiting for the viewer when
+they walk back to a folder. Paging reads that same fixed order, and the classic header still
+counts the view and selects all of it.
 
 The images belong to the reel rather than to whoever is looking, so a browsing account can
 favorite, download, copy, recall, and re-run them, and cannot move or delete them: moving

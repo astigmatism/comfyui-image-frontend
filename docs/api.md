@@ -1185,7 +1185,9 @@ detail, recall, artifact content and thumbnail routes, `GET /api/gallery/items`,
 `/api/gallery/checkpoints`, the prompt-group routes, and `POST /api/gallery/download` all accept
 the reel's collection and its images. The rows stay the system account's, so the reads that
 answer *about the viewer* — `is_favorite`, the favorites filter, and the hidden checkpoint ranks
-— stay the viewer's own.
+— stay the viewer's own. The prompt-group lookup names each of a reel's runs with the prompt
+slot's title (`slot_title`, or its "Prompt N" fallback), which is how the reel's gallery heads
+each of its sections; a personal collection has no slots and is named nothing.
 Writes are allowed where the result is the viewer's own: favoriting, downloading, and copying
 into one of their collections. Moving or deleting a reel image is not offered, because it would
 move or delete what everybody is looking at; an administrator does that to the reel itself with

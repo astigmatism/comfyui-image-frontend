@@ -171,7 +171,7 @@ test("the index opens in the LoRA dialog's group order, and can be asked for the
   const markup = demoReelIndexMarkup(grouped);
   // The dialog's order: Characters, then Portraits, then Uncategorized.
   assert.deepEqual(
-    [...markup.matchAll(/class="demo-reel-group-name">([^<]+)</g)].map((match) => match[1]),
+    [...markup.matchAll(/class="demo-reel-index-group-name">([^<]+)</g)].map((match) => match[1]),
     ["Characters", "Portraits", "Uncategorized"],
   );
   assert.deepEqual(
@@ -205,7 +205,7 @@ test("the index opens in the LoRA dialog's group order, and can be asked for the
     { ...grouped[1], library_key: "other", library_label: "Other", collection_id: "col-d" },
   ]);
   assert.deepEqual(
-    [...twoFamilies.matchAll(/class="demo-reel-group-name">([^<]+)</g)].map((match) => match[1]),
+    [...twoFamilies.matchAll(/class="demo-reel-index-group-name">([^<]+)</g)].map((match) => match[1]),
     ["Krea 2 · Characters", "Other · Characters"],
   );
   // An entry that names no group at all is not lost: it joins Uncategorized rather than vanish.

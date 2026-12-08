@@ -338,8 +338,9 @@ reel. Browsing is then checked against a faked appliance whose entries are block
 makes its narration something an assertion can quote: the top-bar entry exists only once there is
 a reel to open, the index is a wall of tiles in the gallery's own viewport with the paging
 sentinel out of it, the index opens under the LoRA dialog's group headings in the dialog's order
-with the alphabetical wall one click away and kept in the browser that chose it, a tile opens the
-collection as one flat wall read in the reel's fixed order with the layout control stepped aside
+with each heading's rule spanning the viewport and the alphabetical wall one click away and kept
+in the browser that chose it, a tile opens the collection read in the reel's fixed order as
+sections headed by the prompt slots' titles with the layout control stepped aside
 and the strip above its grid, the strip fits the
 viewport at phone width, an ordinary account is offered no pause and no retry, and an
 administrator's pause and retry quote the revision the strip just read. Copy is offered as copy

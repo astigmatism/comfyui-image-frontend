@@ -1213,3 +1213,39 @@ def test_the_reel_index_carries_each_reel_s_dialog_group_and_its_position(reel_c
         "Alpha": "Characters",
         "Beta": "Portraits",
     }
+
+
+def test_a_reels_gallery_lookup_heads_its_sections_with_the_prompt_slots_title(reel_client):
+    client, detail, _, _ = reel_client
+    _, path = configure(client, detail)
+    tick(client, quiet=True)
+    finish(client, jobs(client)[0].id)
+    entry = reel(client, path)
+    # The reel's gallery heads each of its prompt runs with the slot's own title, so the lookup
+    # carries it: the first slot of the fixture is titled "Slot 1".
+    generation = jobs(client)[0]
+    result = client.post(
+        "/api/gallery/prompt-groups/lookup",
+        headers={"X-CSRF-Token": csrf(client)},
+        json={"collection_id": entry["collection_id"], "generation_ids": [generation.id]},
+    )
+    assert result.status_code == 200, result.text
+    rows = result.json()
+    assert len(rows) == 1
+    assert rows[0]["generation_id"] == generation.id
+    assert rows[0]["group"]["slot_title"] == "Slot 1"
+    # An unnamed slot reads as its prompt number, the way the gallery's own headings do.
+    settings = client.get("/api/admin/demo-reels").json()
+    renamed = update(
+        client,
+        settings,
+        slots=[{**slot, "title": ""} for slot in settings["slots"]],
+    )
+    assert renamed.status_code == 200, renamed.text
+    result = client.post(
+        "/api/gallery/prompt-groups/lookup",
+        headers={"X-CSRF-Token": csrf(client)},
+        json={"collection_id": entry["collection_id"], "generation_ids": [generation.id]},
+    )
+    assert result.status_code == 200, result.text
+    assert result.json()[0]["group"]["slot_title"] == "Prompt 1"

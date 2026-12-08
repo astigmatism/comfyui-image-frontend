@@ -737,6 +737,9 @@ class PromptGroupSummary(APIModel):
     generation_count: int
     previous_generation_id: str | None
     after_cursor: str
+    # A Demo Reel's prompt runs are its prompt slots, so the lookup carries the slot's own title
+    # (or its "Prompt N" fallback) for the section a reel's gallery heads. Null everywhere else.
+    slot_title: str | None = None
 
 
 class PromptGroupMembership(APIModel):

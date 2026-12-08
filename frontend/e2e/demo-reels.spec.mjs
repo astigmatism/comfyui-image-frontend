@@ -237,11 +237,15 @@ async function reelApi(page, options = {}) {
     }],
     status: {
       slots: [{ id: "s1", title: "Portrait", prompt: "{subject} portrait", resolutions: [] }, { id: "s2", title: "", prompt: "{subject} beside a lake", resolutions: [] }],
+      // Both pictures the fixture serves are finished entries, and the blocked one is a second
+      // checkpoint of the second slot: an entry that stopped carries no image of its own, which
+      // is what keeps the narration consistent with the images the fixture serves.
       entries: [
         { slot_id: "s1", checkpoint_id: "flux", checkpoint_label: "Flux Dev", state: "ready", error: null, generation_id: "reel-0" },
-        { slot_id: "s2", checkpoint_id: "realvis", checkpoint_label: "Realvis", state: "blocked", error: "The workflow has no checkpoint input", generation_id: null },
+        { slot_id: "s2", checkpoint_id: "realvis", checkpoint_label: "Realvis", state: "ready", error: null, generation_id: "reel-1" },
+        { slot_id: "s2", checkpoint_id: "flux", checkpoint_label: "Flux Dev", state: "blocked", error: "The workflow has no checkpoint input", generation_id: null },
       ],
-      status: "generating", completed: 1, expected: 2, paused: false, revision: 3, demo_reel_enabled: true,
+      status: "generating", completed: 2, expected: 3, paused: false, revision: 3, demo_reel_enabled: true,
       can_manage: true, rating_username: "admin", message: null,
     },
     images: [generation("reel-0", "Flux Dev"), generation("reel-1", "Realvis")],
@@ -283,6 +287,12 @@ async function reelApi(page, options = {}) {
     // difference between the reel reading slot by slot and merely looking like it does.
     else if (path === "/api/gallery/prompt-groups/lookup") {
       const wanted = new Set(request.postDataJSON()?.generation_ids || []);
+      // A reel's prompt runs are its slots, so its gallery's sections are headed by the slot's
+      // own title; the finished entries say which slot each served picture belongs to. Personal
+      // generations are in no slot, so they answer with no title at all.
+      const titles = new Map(fixture.status.slots.map((slot, index) => [slot.id, String(slot.title || "").trim() || `Prompt ${index + 1}`]));
+      const slotTitles = new Map();
+      for (const entry of fixture.status.entries) if (entry.generation_id) slotTitles.set(entry.generation_id, titles.get(entry.slot_id) || "Prompt");
       result = [...fixture.images, ...fixture.personal]
         .filter((item) => wanted.has(item.id))
         .map((item) => ({
@@ -292,6 +302,7 @@ async function reelApi(page, options = {}) {
             generation_count: 1,
             previous_generation_id: null,
             after_cursor: "",
+            slot_title: slotTitles.get(item.id) ?? null,
           },
         }));
     } else if (path === "/api/gallery/checkpoints" || path === "/api/gallery/items") {
@@ -388,9 +399,14 @@ test("a Demo Reel is browsed in the main gallery, and a shared image offers only
   await expect(first.locator(".card-media img")).toHaveAttribute("data-thumbnail-state", "ready");
   await expect(first.locator(".checkpoint-name")).toHaveText("Flux Dev");
   // The reel's wall is read in the reel's own fixed order - prompt slot first, then the reel's
-  // checkpoint order - as one flat wall: the appliance pages the images in that order and the
-  // gallery keeps it, so there are no prompt sections to re-sort behind the reel's back.
-  await expect(page.locator("#gallery .prompt-group")).toHaveCount(0);
+  // checkpoint order - and headed by the slots it is made of: one section per prompt slot, titled
+  // the way the settings title the slot (and "Prompt 2" for the one they left unnamed), with the
+  // slot's checkpoints in the reel's checkpoint order beneath it. The appliance pages the images
+  // in that order and the gallery keeps it.
+  const sections = page.locator("#gallery .prompt-group");
+  await expect(sections).toHaveCount(2);
+  await expect(sections.locator(".demo-reel-index-group-name")).toHaveText(["Portrait", "Prompt 2"]);
+  await expect(sections.locator(".prompt-group-count")).toHaveText(["1 generation", "1 generation"]);
   const cardOrder = await page
     .locator('#gallery [data-gallery-card="generation"]')
     .evaluateAll((nodes) => nodes.map((node) => node.dataset.generationId));
@@ -406,11 +422,11 @@ test("a Demo Reel is browsed in the main gallery, and a shared image offers only
   await expect(first.getByRole("button", { name: "Regenerate this image" })).toBeVisible();
   // Above them, what the appliance is doing and what it still owes, slot by slot.
   const strip = page.locator("#demo-reel-status");
-  await expect(strip.locator(".demo-reel-status-summary")).toHaveText("generating · 1 of 2 images");
+  await expect(strip.locator(".demo-reel-status-summary")).toHaveText("generating · 2 of 3 images");
   // A slot with no title of its own is still the second prompt; an entry that stopped carries its
   // reason where the whole of it can be read.
   await expect(strip.locator(".demo-reel-status-entries li")).toHaveText([
-    "Prompt 2 · Realvis — blocked",
+    "Prompt 2 · Flux Dev — blocked",
   ]);
   await expect(strip.locator(".demo-reel-status-entries li")).toHaveAttribute("title", "The workflow has no checkpoint input");
   // The picture of the whole view, taken from the top of it: the narration above the grid and the
@@ -834,12 +850,17 @@ test("the index opens in the LoRA dialog's group order, and the alphabetical wal
     await expect(page).toHaveURL(/#\/reels$/);
     // The dialog's order: Characters holds Alpha and comes first, Portraits holds Beta. The
     // alphabet would have said otherwise, which is the point.
-    const sections = page.locator("#gallery .demo-reel-group");
+    const sections = page.locator("#gallery .demo-reel-index-group");
     await expect(sections).toHaveCount(2);
-    await expect(sections.locator(".demo-reel-group-name")).toHaveText(["Characters", "Portraits"]);
+    await expect(sections.locator(".demo-reel-index-group-name")).toHaveText(["Characters", "Portraits"]);
     await expect(sections.first().locator(".demo-reel-tile-name")).toHaveText(["Alpha"]);
     await expect(sections.nth(1).locator(".demo-reel-tile-name")).toHaveText(["Beta"]);
     await expect(sections.first().locator(".prompt-group-count")).toHaveText("1 image");
+    // The heading spans the viewport the way every other gallery section's does: its rule runs
+    // to the far side rather than stopping beside the group's name.
+    const headingBox = await sections.first().locator(".prompt-group-header").boundingBox();
+    const galleryBox = await page.locator("#gallery").boundingBox();
+    expect(headingBox.width).toBeGreaterThan(galleryBox.width - 2);
     await expect(page.locator('[data-reel-sort="group"]')).toHaveAttribute("aria-pressed", "true");
     await expect(page.locator('[data-reel-sort="alpha"]')).toHaveAttribute("aria-pressed", "false");
     // The alphabetical wall is one click away, and keeps every tile.
@@ -850,7 +871,7 @@ test("the index opens in the LoRA dialog's group order, and the alphabetical wal
     // The choice belongs to the browser: a reload comes back to the wall it asked for.
     await page.reload();
     await expect(page.locator("#gallery .demo-reel-tile-open")).toHaveCount(2);
-    await expect(page.locator("#gallery .demo-reel-group")).toHaveCount(0);
+    await expect(page.locator("#gallery .demo-reel-index-group")).toHaveCount(0);
     await expect(page.locator('[data-reel-sort="alpha"]')).toHaveAttribute("aria-pressed", "true");
     // An explicit order placed in the dialog decides the index: Portraits to the front. The
     // index is read once per visit, so the visit ends and a new one begins to see it.
@@ -860,7 +881,7 @@ test("the index opens in the LoRA dialog's group order, and the alphabetical wal
     await page.reload();
     await expect(page.locator("#gallery .demo-reel-tile-open")).toHaveCount(2);
     await page.locator('[data-reel-sort="group"]').click();
-    await expect(sections.locator(".demo-reel-group-name")).toHaveText(["Portraits", "Characters"]);
+    await expect(sections.locator(".demo-reel-index-group-name")).toHaveText(["Portraits", "Characters"]);
     await expect(sections.first().locator(".demo-reel-tile-name")).toHaveText(["Beta"]);
   } finally {
     // The library is left as the suite found it: the groups gone and Beta out of the reel.

@@ -20,6 +20,41 @@ test("collapsed groups keep accessible controls, complete counts, and hidden car
   assert.match(markup, /data-prompt-group-select="g3"/);
   assert.match(markup, /2 of 70 loaded/);
 });
+test("a reel's ordered wall sections by prompt slot and titles each section with the slot's title", () => {
+  // The reel's fixed order is slot-major, and the acceptance order is not: the first slot's two
+  // checkpoints were accepted a minute apart, so the lookup's acceptance-order runs split them.
+  const ordered = [
+    { id: "r0a", prompt_fingerprint: "slot1", accepted_at: "2026-09-15T00:00:00Z" },
+    { id: "r0b", prompt_fingerprint: "slot1", accepted_at: "2026-09-15T00:00:03Z" },
+    { id: "r1a", prompt_fingerprint: "slot2", accepted_at: "2026-09-15T00:00:01Z" },
+  ];
+  const metadata = new Map([
+    ["r0a", { id: "run1", generation_count: 1, previous_generation_id: null, slot_title: "Portrait" }],
+    ["r0b", { id: "run2", generation_count: 1, previous_generation_id: null, slot_title: "Portrait" }],
+    ["r1a", { id: "run3", generation_count: 1, previous_generation_id: null, slot_title: "Prompt 2" }],
+  ]);
+  // Ordered, the wall's own order forms the sections: two slots, not three acceptance runs.
+  assert.deepEqual(promptRuns(ordered, metadata, { ordered: true }).map((group) => group.items.map((item) => item.id)), [
+    ["r0a", "r0b"],
+    ["r1a"],
+  ]);
+  // Newest-first would split the slot's checkpoints into the acceptance order's runs.
+  assert.equal(promptRuns(ordered, metadata).length, 3);
+  const markup = promptGroupsMarkup(ordered, (item) => `<article>${item.id}</article>`, { metadata, collapsed: new Set(), changes: new Map(), ordered: true });
+  // The headings are the slots' own titles, named the way the index names its groups, and the
+  // count is what the section holds rather than a run the acceptance order split.
+  assert.match(markup, /class="demo-reel-index-group-name">Portrait<\/span>/);
+  assert.match(markup, /class="demo-reel-index-group-name">Prompt 2<\/span>/);
+  assert.match(markup, /data-group-count="2"[\s\S]*?>2 generations</);
+  // A reel's heading is the slot's name, not a prompt diff, and its section carries no group
+  // selection: the reel's wall is selected whole or card by card.
+  assert.doesNotMatch(markup, /data-group-changes/);
+  assert.doesNotMatch(markup, /data-prompt-group-select/);
+  // A slot the lookup has no title for reads as its own prompt number rather than nothing.
+  const unnamed = promptGroupsMarkup(ordered, (item) => `<article>${item.id}</article>`, { metadata: new Map(), collapsed: new Set(), changes: new Map(), ordered: true });
+  assert.match(unnamed, /class="demo-reel-index-group-name">Prompt 1<\/span>/);
+  assert.match(unnamed, /class="demo-reel-index-group-name">Prompt 2<\/span>/);
+});
 test("diff text is escaped and long previews describe omitted edits", () => {
   const markup = promptChangesMarkup({ edit_count: 5, omitted_edits: 2, snippets: [[{ kind: "removed", text: "<script>bad</script>" }, { kind: "added", text: "sunset" }]] });
   assert.doesNotMatch(markup, /<script>/);

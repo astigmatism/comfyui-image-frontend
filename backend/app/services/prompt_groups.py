@@ -7,6 +7,7 @@ from typing import Any
 from sqlalchemy import DateTime, and_, case, func, or_, select
 from sqlalchemy.orm import Session
 
+from ..demo_reel_models import DemoReelConfig, DemoReelEntry
 from ..errors import AppError
 from ..models import Generation
 from ..schemas import (
@@ -25,7 +26,30 @@ from .generations import (
     _summary_projection,
     _summary_row,
 )
-from .shared_reads import generation_visible, resolve_read_owner
+from .shared_reads import generation_visible, resolve_read_owner, shared_collection
+
+
+def reel_slot_titles(session: Session, ids: list[str]) -> dict[str, str]:
+    """The prompt-slot title each of these generations was made for, for a reel's gallery.
+
+    A reel's prompt runs are its slots, so the section a reel's gallery heads is the prompt slot
+    itself, titled the way the settings title it: the slot's own title, or "Prompt N" when an
+    administrator left it unnamed. Only rows that are still an entry of a reel carry one; every
+    other collection gets nothing and the gallery heads its sections as it always did.
+    """
+
+    config = session.get(DemoReelConfig, 1)
+    labels = {
+        slot["id"]: str(slot.get("title") or "").strip() or f"Prompt {index + 1}"
+        for index, slot in enumerate(config.slots if config is not None else [])
+    }
+    return {
+        entry.generation_id: labels.get(entry.slot_id, "Prompt")
+        for entry in session.scalars(
+            select(DemoReelEntry).where(DemoReelEntry.generation_id.in_(ids))
+        )
+        if entry.generation_id is not None
+    }
 
 
 def group_members(read_owner_id: str, collection_id: str | None) -> Any:
@@ -95,6 +119,13 @@ def lookup_groups(
             .cte("filtered_prompt_members")
         )
     rows = session.execute(select(members).where(members.c.id.in_(ids))).all()
+    # A reel's gallery heads each of its prompt runs with the slot's own title, so the lookup
+    # carries it; a personal collection has no slots and gets nothing.
+    slot_titles = (
+        reel_slot_titles(session, ids)
+        if shared_collection(session, collection_id) is not None
+        else {}
+    )
     return [
         PromptGroupMembership(
             generation_id=row.id,
@@ -103,6 +134,7 @@ def lookup_groups(
                 generation_count=row.generation_count,
                 previous_generation_id=row.previous_id,
                 after_cursor=_encode_cursor(row.group_time, row.group_id),
+                slot_title=slot_titles.get(row.id),
             ),
         )
         for row in rows

@@ -6464,12 +6464,14 @@ function renderGallery() {
     return;
   }
   // A Demo Reel's wall keeps the order the reel decides in - prompt slot first, then the reel's
-  // checkpoint order - and reads as one flat classic wall; every other view keeps the newest-first
-  // order this gallery has always used and the browser's own layout choice.
+  // checkpoint order - and reads as sections headed by the prompt slots it is made of; every other
+  // view keeps the newest-first order this gallery has always used and the browser's own layout
+  // choice.
   const ordered = Boolean(state.reel);
   if (!ordered) state.generations = sortGenerationsNewestFirst(state.generations);
   const layout = effectiveGalleryLayout(state);
-  gallery.classList.toggle("has-prompt-groups", layout === "grouped");
+  const promptGroupSections = layout === "grouped" || ordered;
+  gallery.classList.toggle("has-prompt-groups", promptGroupSections);
   gallery.classList.toggle("has-classic-gallery", layout === "classic");
   gallery.classList.toggle("has-checkpoint-groups", layout === "checkpoints");
   const groupFocus = document.activeElement?.closest(".prompt-group-header") ? { ...document.activeElement.dataset } : null;
@@ -6487,7 +6489,7 @@ function renderGallery() {
       currentCollectionId: state.currentCollectionId,
       favoritesMode: mode,
       excludedCheckpointRanks: excludedCheckpointRanks(state),
-      promptGroups: layout === "grouped" ? galleryGroups?.options() : null,
+      promptGroups: promptGroupSections ? galleryGroups?.options() : null,
       checkpointGroups: layout === "checkpoints" ? galleryCheckpoints?.options() : null,
       galleryLayout: layout,
       ordered,
@@ -6512,7 +6514,7 @@ function renderGallery() {
     const key = Object.keys(groupFocus)[0];
     [...gallery.querySelectorAll(".prompt-group-header button")].find((button) => button.dataset[key] === groupFocus[key])?.focus({ preventScroll: true });
   }
-  if (layout === "grouped") galleryGroups?.afterRender();
+  if (promptGroupSections) galleryGroups?.afterRender();
   if (layout === "checkpoints") galleryCheckpoints?.afterRender();
   gallerySelection?.sync();
   const sentinel = document.querySelector("#gallery-sentinel");

@@ -2,41 +2,64 @@ import { api } from "./api.mjs";
 import { galleryFilterSignature, galleryViewParameters, galleryViewScope } from "./gallery-view.mjs";
 import { escapeHtml, sortGenerationsNewestFirst } from "./lib.mjs";
 
-export function promptRuns(generations, metadata = new Map()) {
+export function promptRuns(generations, metadata = new Map(), { ordered = false } = {}) {
   const groups = [];
-  for (const generation of sortGenerationsNewestFirst(generations)) {
+  // A Demo Reel's wall arrives in the reel's own fixed order and its sections are its prompt
+  // slots: consecutive cards sharing a prompt are one slot's checkpoints, whatever order those
+  // cards were accepted in. Every other view re-sorts newest-first and keeps the lookup's
+  // acceptance-order runs, which is what a folder's prompt edits form.
+  for (const generation of ordered ? generations || [] : sortGenerationsNewestFirst(generations)) {
     const info = metadata.get(generation.id);
     const last = groups.at(-1);
-    const same = info && last?.info ? info.id === last.info.id
-      : generation.prompt_fingerprint && generation.prompt_fingerprint === last?.fingerprint;
+    const same = ordered
+      ? Boolean(generation.prompt_fingerprint) && generation.prompt_fingerprint === last?.fingerprint
+      : info && last?.info
+        ? info.id === last.info.id
+        : generation.prompt_fingerprint && generation.prompt_fingerprint === last?.fingerprint;
     if (same) {
       last.items.push(generation);
-      // A new arrival can precede cached members of a collapsed run.
-      if (!last.info && info) { last.info = info; last.id = info.id; }
+      // A new arrival can precede cached members of a collapsed run, and the lookup's run id
+      // then names the section. A reel's section is its slot, named by its fingerprint, so the
+      // arrival only fills in its title.
+      if (!last.info && info) { last.info = info; if (!ordered) last.id = info.id; }
     }
-    else groups.push({ id: info?.id || generation.id, info, fingerprint: generation.prompt_fingerprint, items: [generation] });
+    else groups.push({
+      id: ordered ? generation.prompt_fingerprint || generation.id : info?.id || generation.id,
+      info,
+      fingerprint: generation.prompt_fingerprint,
+      items: [generation],
+    });
   }
   return groups;
 }
 
-export function promptGroupsMarkup(generations, cardMarkup, { metadata, collapsed, changes }) {
-  return promptRuns(generations, metadata).map((group) => {
+export function promptGroupsMarkup(generations, cardMarkup, { metadata, collapsed, changes, ordered = false }) {
+  return promptRuns(generations, metadata, { ordered }).map((group, index) => {
     const id = escapeHtml(group.id);
     const closed = collapsed.has(group.id);
-    const count = Math.max(group.info?.generation_count || 0, group.items.length);
+    // A reel's section is headed by the prompt slot it holds: the lookup carries the slot's own
+    // title for a reel's runs, and a slot the settings left unnamed reads as its "Prompt N". Its
+    // count is what it holds, because the acceptance order's runs are not what a slot is. A
+    // reel's heading is the slot's name rather than a prompt diff: the settings own the prompt
+    // and the reel shows the slot, so there is no edit between two slots to compare here.
+    const count = ordered ? group.items.length : Math.max(group.info?.generation_count || 0, group.items.length);
     const change = changes.get(group.id);
-    const label = group.info?.previous_generation_id === null ? "First prompt"
-      : change ? `${change.edit_count} prompt ${change.edit_count === 1 ? "change" : "changes"}` : "Prompt changes";
+    const heading = ordered
+      ? `<span class="demo-reel-index-group-name">${escapeHtml(group.info?.slot_title || `Prompt ${index + 1}`)}</span>`
+      : `<button type="button" class="prompt-group-changes" data-group-changes="${id}" aria-expanded="false" aria-controls="prompt-group-preview">${group.info?.previous_generation_id === null ? "First prompt"
+        : change ? `${change.edit_count} prompt ${change.edit_count === 1 ? "change" : "changes"}` : "Prompt changes"}</button>`;
+    const select = ordered ? "" : `<button type="button" class="prompt-group-select" data-prompt-group-select="${id}" role="checkbox" aria-checked="false" aria-label="Select group of ${count} generations" ${group.info ? "" : "disabled"}><span class="prompt-group-check" aria-hidden="true"></span><span>Select group</span></button>`;
+    const more = !ordered && count > group.items.length ? `<button type="button" class="button low prompt-group-more" data-group-more="${id}" ${closed ? "hidden" : ""}>Load more in group · ${group.items.length} of ${count} loaded</button>` : "";
     return `<section class="prompt-group" data-prompt-group="${id}" data-group-count="${count}" aria-label="Prompt group, ${count} generations">
       <header class="prompt-group-header">
         <button type="button" class="prompt-group-collapse" data-group-toggle="${id}" aria-expanded="${!closed}" aria-controls="prompt-cards-${id}" aria-label="${closed ? "Expand" : "Collapse"} group of ${count} generations"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 5 7 7-7 7" /></svg></button>
-        <button type="button" class="prompt-group-changes" data-group-changes="${id}" aria-expanded="false" aria-controls="prompt-group-preview">${label}</button>
+        ${heading}
         <span class="prompt-group-rule" aria-hidden="true"></span>
-        <span class="prompt-group-count">${count} ${count === 1 ? "generation" : "generations"}${group.info ? "" : "+"}</span>
-        <button type="button" class="prompt-group-select" data-prompt-group-select="${id}" role="checkbox" aria-checked="false" aria-label="Select group of ${count} generations" ${group.info ? "" : "disabled"}><span class="prompt-group-check" aria-hidden="true"></span><span>Select group</span></button>
+        <span class="prompt-group-count">${count} ${count === 1 ? "generation" : "generations"}${ordered || group.info ? "" : "+"}</span>
+        ${select}
       </header>
       <div class="prompt-group-grid" id="prompt-cards-${id}" ${closed ? "hidden" : ""}>${group.items.map(cardMarkup).join("")}</div>
-      ${count > group.items.length ? `<button type="button" class="button low prompt-group-more" data-group-more="${id}" ${closed ? "hidden" : ""}>Load more in group · ${group.items.length} of ${count} loaded</button>` : ""}
+      ${more}
     </section>`;
   }).join("");
 }
@@ -158,10 +181,10 @@ export function bindGalleryGroups(root, { getState, render, appendMembers, notif
     if (active && !active.isConnected) closePreview();
     const state = getState();
     if (!state.session?.authenticated) return;
-    // The prompt-group lookup serves one layout: classic lists cards plainly and by-source groups
-    // them by generation source, so neither asks which prompt made them. A Demo Reel's wall reads
-    // in the reel's own fixed order, so it never asks which prompt made them either.
-    if (state.reel || state.galleryLayout !== "grouped") {
+    // The prompt-group lookup serves the grouped layout and a Demo Reel's wall: a folder's classic
+    // and by-source layouts list cards plainly and never ask which prompt made them, while a reel
+    // asks so that its sections can be headed by the prompt slot they hold.
+    if (state.galleryLayout !== "grouped" && !state.reel) {
       controller?.abort(); closePreview(); clearTimeout(retryTimer); signature = null;
       return;
     }

@@ -213,7 +213,7 @@ export function demoReelIndexMarkup(reels, { status = "ready", message = null, s
     const sections = reelIndexSections(reels).map((section) => {
       const name = acrossLibraries ? `${section.libraryLabel} · ${section.groupName}` : section.groupName;
       const count = section.items.length;
-      return `<section class="demo-reel-group" data-reel-library="${escape(section.libraryKey)}" data-reel-group="${escape(section.groupId)}" aria-label="${escape(name)}, ${count} ${count === 1 ? "image" : "images"}"><header class="prompt-group-header"><span class="demo-reel-group-name">${escape(name)}</span><span class="prompt-group-rule" aria-hidden="true"></span><span class="prompt-group-count">${count} ${count === 1 ? "image" : "images"}</span></header><div class="collection-grid demo-reel-grid">${section.items.map(demoReelTileMarkup).join("")}</div></section>`;
+      return `<section class="demo-reel-index-group" data-reel-library="${escape(section.libraryKey)}" data-reel-group="${escape(section.groupId)}" aria-label="${escape(name)}, ${count} ${count === 1 ? "image" : "images"}"><header class="prompt-group-header"><span class="demo-reel-index-group-name">${escape(name)}</span><span class="prompt-group-rule" aria-hidden="true"></span><span class="prompt-group-count">${count} ${count === 1 ? "image" : "images"}</span></header><div class="collection-grid demo-reel-grid">${section.items.map(demoReelTileMarkup).join("")}</div></section>`;
     }).join("");
     return `${heading}${sections}`;
   }
