@@ -295,16 +295,20 @@ fake image worker: shared eligibility and slot/checkpoint ordering, five-minute
 admission, random seeds, strength/resolution changes, prompt/tier invalidation,
 concurrent admission, restart and queued cancellation, late-output discard,
 persisted failure backoff, pause revision conflicts, and personal prompt re-runs.
-Browsing is covered at the doors the browser actually uses: a reel's images arrive through the
-paged gallery read and the view inventory, its checkpoint sections and prompt runs through the
-checkpoint-count and prompt-group routes, and a favorite or a hidden rank filters that same view
-differently for the two accounts in it, because the rows are the system account's and the answers
+A reel's wall is tested as the fixed order it reads in: prompt slot first, then the
+reel's checkpoint order, whatever order the images arrived in, a checkpoint graded
+later sliding its images into their rank position rather than the top, and cursor
+paging keeping that same order across pages. Browsing is covered at the doors the
+browser actually uses: a reel's images arrive through the paged gallery read and the
+view inventory, and a favorite or a hidden rank filters that same view differently for
+the two accounts in it, because the rows are the system account's and the answers
 about the viewer are not. Favoriting, copying, and downloading a reel image stay the actor's own
 rows — with file independence from the original and a halfway failure leaving neither rows nor
 files behind — while moving or deleting one is not offered, and retiring an image is the
 administrator's act on the reel, which leaves the slot asking for another. The index and status
 reads are tested for what each account may see of them, including that a LoRA taken out of the
-Demo Reel leaves the index and its images with it.
+Demo Reel leaves the index and its images with it. The display-order migration is tested for its
+slot-major backfill per reel and for a downgrade that simply forgets the order.
 
 `backend/tests/integration/test_lora_thumbnails.py` derives the pictures themselves: first-slot
 derivation and the end of uploading, the earliest favorite keeping a picture, no later slot ever
@@ -335,7 +339,8 @@ makes its narration something an assertion can quote: the top-bar entry exists o
 a reel to open, the index is a wall of tiles in the gallery's own viewport with the paging
 sentinel out of it, the index opens under the LoRA dialog's group headings in the dialog's order
 with the alphabetical wall one click away and kept in the browser that chose it, a tile opens the
-collection with the strip above its grid, the strip fits the
+collection as one flat wall read in the reel's fixed order with the layout control stepped aside
+and the strip above its grid, the strip fits the
 viewport at phone width, an ordinary account is offered no pause and no retry, and an
 administrator's pause and retry quote the revision the strip just read. Copy is offered as copy
 alone, Prompt Re-run previews through the reel and runs into the account doing it, the polling

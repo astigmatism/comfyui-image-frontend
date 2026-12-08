@@ -28,7 +28,7 @@ from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 
 LEGACY_REVISION = "7c9b2d4e6f81"
-HEAD_REVISION = "c8f1a4d70e25"
+HEAD_REVISION = "f2a9c4d7e615"
 DERIVATION_REVISION = "c43d89e12a70"
 THUMBNAIL_REVISION = "7d1a4c8e5b32"
 OPT_OUT_REVISION = "3f9c2a7d5b14"
@@ -742,6 +742,9 @@ def test_migration_up_down_up_cycle(settings_factory) -> None:
     derivation = {column["name"] for column in inspect(engine).get_columns("lora_library_images")}
     assert {"derived_generation_id", "derived_artifact_id"}.issubset(derivation)
     assert "disabled" in {column["name"] for column in inspect(engine).get_columns("demo_reels")}
+    assert "display_order" in {
+        column["name"] for column in inspect(engine).get_columns("demo_reel_entries")
+    }
 
     command.downgrade(config, "base")
     assert "users" not in inspect(engine).get_table_names()
@@ -1005,6 +1008,108 @@ def test_developed_checkpoints_are_a_preference_a_downgrade_may_forget(tmp_path)
     # developing is still there to be used again once the preference comes back.
     command.upgrade(config, "head")
     assert developed() is None
+    engine.dispose()
+
+
+def test_demo_reel_entry_display_order_backfill_is_slot_major_per_reel(tmp_path):
+    """The backfill numbers each reel's entries slot-major, and a downgrade forgets it.
+
+    A reel's wall is read in one fixed order - prompt slot first, then the reel's checkpoint
+    order - so the migration has to leave every pre-existing entry numbered rather than NULL:
+    slot position from the saved settings, checkpoints alphabetical inside a slot until the
+    first reconciliation replaces the placeholders with the rating account's real A/B order.
+    Each reel is numbered on its own, because the order only ever means anything within one.
+    """
+
+    path = tmp_path / "display-order.db"
+    config = _config(path)
+    command.upgrade(config, "c8f1a4d70e25")
+    engine = create_engine(f"sqlite:///{path}")
+    with engine.begin() as connection:
+        connection.execute(
+            text(
+                "INSERT INTO users (id, username, username_normalized, password_hash, role, state, "
+                "must_change_password, is_bootstrap, is_system, session_epoch, created_at, "
+                "updated_at) VALUES ('owner-1', 'admin', 'admin', 'hash', 'ADMIN', 'ACTIVE', 0, 0, "
+                "1, 0, '2026-01-01 00:00:00+00', '2026-01-01 00:00:00+00')"
+            )
+        )
+        for collection_id in ("collection-1", "collection-2"):
+            connection.execute(
+                text(
+                    "INSERT INTO collections (id, owner_id, name, previews_enabled, created_at, "
+                    "updated_at) VALUES (:id, 'owner-1', 'Demo Reel', 1, '2026-01-01 00:00:00+00', "
+                    "'2026-01-01 00:00:00+00')"
+                ),
+                {"id": collection_id},
+            )
+        # The settings hold the slots in their own order, which is not the order the entries
+        # below were inserted in.
+        connection.execute(
+            text(
+                "INSERT INTO demo_reel_config "
+                "(id, revision, paused, slots, recipes, strengths, last_activity_at) "
+                "VALUES (1, 1, 0, :slots, '{}', '{}', '2026-01-01 00:00:00+00')"
+            ),
+            {"slots": '[{"id": "s2", "prompt": "second"}, {"id": "s1", "prompt": "first"}]'},
+        )
+        connection.execute(
+            text(
+                "INSERT INTO demo_reels (id, library_key, lora_identity, collection_id, disabled) "
+                "VALUES ('reel-1', 'krea2', :identity, 'collection-1', 0)"
+            ),
+            {"identity": "lr1_" + "a" * 64},
+        )
+        connection.execute(
+            text(
+                "INSERT INTO demo_reels (id, library_key, lora_identity, collection_id, disabled) "
+                "VALUES ('reel-2', 'krea2', :identity, 'collection-2', 0)"
+            ),
+            {"identity": "lr1_" + "b" * 64},
+        )
+        for entry_id, reel_id, slot_id, checkpoint_id in [
+            ("entry-b", "reel-1", "s2", "cp-b"),
+            ("entry-a", "reel-1", "s1", "cp-b"),
+            ("entry-c", "reel-1", "s1", "cp-a"),
+            ("entry-d", "reel-2", "s2", "cp-a"),
+        ]:
+            connection.execute(
+                text(
+                    "INSERT INTO demo_reel_entries "
+                    "(id, reel_id, slot_id, checkpoint_id, signature, state, failures) "
+                    "VALUES (:id, :reel, :slot, :checkpoint, 'signature', 'ready', 0)"
+                ),
+                {"id": entry_id, "reel": reel_id, "slot": slot_id, "checkpoint": checkpoint_id},
+            )
+    engine.dispose()
+
+    command.upgrade(config, "head")
+    engine = create_engine(f"sqlite:///{path}")
+    with engine.connect() as connection:
+        rows = connection.execute(
+            text(
+                "SELECT id, reel_id, display_order FROM demo_reel_entries "
+                "ORDER BY reel_id, display_order"
+            )
+        ).all()
+        # Slot-major within each reel: the settings' first slot (s2 here) leads, and checkpoints
+        # are alphabetical inside the slot until reconciliation replaces the placeholder order.
+        assert [(row.id, row.display_order) for row in rows] == [
+            ("entry-b", 0),
+            ("entry-c", 1),
+            ("entry-a", 2),
+            ("entry-d", 0),
+        ]
+        assert connection.execute(text("PRAGMA foreign_key_check")).all() == []
+    engine.dispose()
+
+    command.downgrade(config, "c8f1a4d70e25")
+    engine = create_engine(f"sqlite:///{path}")
+    assert "display_order" not in {
+        column["name"] for column in inspect(engine).get_columns("demo_reel_entries")
+    }
+    with engine.connect() as connection:
+        assert connection.execute(text("SELECT count(*) FROM demo_reel_entries")).scalar_one() == 4
     engine.dispose()
 
 

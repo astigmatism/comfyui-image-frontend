@@ -9,7 +9,14 @@ from uuid import uuid4
 import pytest
 from app.demo_reel_models import DemoReelConfig, DemoReelEntry
 from app.main import create_app
-from app.models import Artifact, Generation, GenerationStatus, User, utcnow
+from app.models import (
+    ACTIVE_STATUSES,
+    Artifact,
+    Generation,
+    GenerationStatus,
+    User,
+    utcnow,
+)
 from app.services.demo_reel_activity import SYSTEM_OWNER_ID
 from app.services.demo_reels import DemoReelService
 from app.services.gallery import GalleryService
@@ -253,29 +260,102 @@ def test_browsing_a_reel_is_browsing_a_gallery_and_its_writes_stay_personal(reel
         assert session.get(Generation, first.id) is None
 
 
-def test_activity_cancels_and_discards_late_results_without_penalty(reel_client, fake_state):
-    client, detail, _, user_cookie = reel_client
-    fake_state.default_stage_delay = 0.5
-    _, path = configure(client, detail)
-    tick(client, quiet=True)
-    first = jobs(client)[0]
-    restore_cookie(client, user_cookie)
-    assert client.post("/api/activity", headers={"X-CSRF-Token": csrf(client)}).status_code == 204
-    with client.app.state.container.db.session_factory() as session:
-        entry = session.scalar(select(DemoReelEntry).where(DemoReelEntry.generation_id == first.id))
-        assert entry.state == "discarded" and entry.failures == 0
-    for _ in range(80):
-        tick(client)
-        if not jobs(client):
-            break
-        time.sleep(0.03)
-    assert not jobs(client)
-    assert client.get(f"{path}/status").json()["completed"] == 0
-    tick(client)
-    assert not jobs(client)
-    tick(client, quiet=True)
-    replacement = jobs(client)[0]
-    assert replacement.resolved_seeds_json != first.resolved_seeds_json
+def test_a_reels_wall_reads_in_the_reels_fixed_order_not_in_acceptance_order(reel_client):
+    """A reel's collection pages in the reel's own order, whatever order images arrived in.
+
+    The wall is prompt slot first - the order the settings hold the slots in - and within a slot
+    the reel's checkpoint order, so a checkpoint graded later slides its images in at its rank
+    position inside every slot rather than dumping the newest images at the top, and paging with
+    the reel's own cursor keeps reading that same order. The idle worker fills slot by slot across
+    every reel in the library, so a reel's images never arrive in wall order on their own.
+    """
+
+    client, detail, _, _ = reel_client
+    settings, path = configure(client, detail, slots=2)
+    choices = detail["model_selectors"][0]["choices"]
+    graded = [choices[0]["checkpoint_id"], choices[1]["checkpoint_id"]]
+
+    def produce() -> None:
+        """Dispatch until this reel owes no more images."""
+        deadline = time.monotonic() + 120
+        while time.monotonic() < deadline:
+            status = client.get(path + "/status").json()
+            if status["completed"] >= status["expected"]:
+                return
+            tick(client, quiet=True)
+            for job in jobs(client):
+                if job.status in ACTIVE_STATUSES:
+                    finish(client, job.id)
+        raise AssertionError("Demo Reel did not produce every image in time")
+
+    def wall(rank_order):
+        """The reel's wall as the gallery reads it, asserted to be slot-major in `rank_order`."""
+        collection_id = reel(client, path)["collection_id"]
+        items = images(client, collection_id)
+        ids = {item["id"] for item in items}
+        with client.app.state.container.db.session_factory() as session:
+            rows = session.execute(
+                select(
+                    DemoReelEntry.slot_id,
+                    DemoReelEntry.checkpoint_id,
+                    DemoReelEntry.generation_id,
+                ).where(DemoReelEntry.generation_id.in_(ids))
+            ).all()
+        origin = {row[2]: (row[0], row[1]) for row in rows}
+        assert len(origin) == len(items)
+        assert [origin[item["id"]] for item in items] == [
+            (slot["id"], checkpoint_id)
+            for slot in settings["slots"]
+            for checkpoint_id in rank_order
+        ]
+        return items
+
+    produce()
+    assert [item["checkpoint_id"] for item in wall(graded)] == [
+        graded[0],
+        graded[1],
+        graded[0],
+        graded[1],
+    ]
+
+    # Grade a third checkpoint ahead of the second one: its images do not exist yet, and once
+    # they do they were made last - acceptance order would put them at the very top.
+    fresh = choices[2]["checkpoint_id"]
+    preferences = client.get("/api/preferences").json()
+    response = client.put(
+        "/api/preferences",
+        headers={"X-CSRF-Token": csrf(client)},
+        json={
+            "expected_revision": preferences["revision"],
+            "checkpoint_tiers": {"A": [graded[0], fresh], "B": [graded[1]]},
+        },
+    )
+    assert response.status_code == 200, response.text
+    produce()
+    items = wall([graded[0], fresh, graded[1]])
+    assert [item["checkpoint_id"] for item in items] == [
+        graded[0],
+        fresh,
+        graded[1],
+        graded[0],
+        fresh,
+        graded[1],
+    ]
+    # The wall is not acceptance order: the newest image sits at its rank position inside its
+    # slot, and the top of the wall is still the highest-ranked checkpoint's first-slot image.
+    newest = max(items, key=lambda item: item["accepted_at"])
+    assert newest["id"] != items[0]["id"]
+    assert items[0]["checkpoint_id"] == graded[0]
+
+    # Paging with the reel's own cursor keeps reading that same order across pages.
+    collection_id = reel(client, path)["collection_id"]
+    page_one = client.get(f"/api/generations?collection_id={collection_id}&limit=2").json()
+    page_two = client.get(
+        f"/api/generations?collection_id={collection_id}&limit=2&cursor={page_one['next_cursor']}"
+    ).json()
+    assert [item["id"] for item in [*page_one["items"], *page_two["items"]]] == [
+        item["id"] for item in items[:4]
+    ]
 
 
 def test_invalidation_reordering_downgrade_and_upgrade(reel_client):

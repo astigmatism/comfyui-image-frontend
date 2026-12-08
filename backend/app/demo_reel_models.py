@@ -53,6 +53,10 @@ class DemoReelEntry(Base):
     )
     slot_id: Mapped[str] = mapped_column(String(36))
     checkpoint_id: Mapped[str] = mapped_column(String(68))
+    # The position this entry holds in the reel's fixed display order: prompt slot first, then
+    # the reel's checkpoint order. Reconciliation rewrites it on every pass it runs, so the
+    # reel's wall never depends on when an image happened to be generated.
+    display_order: Mapped[int | None] = mapped_column(Integer, default=None)
     signature: Mapped[str] = mapped_column(String(64))
     state: Mapped[str] = mapped_column(String(24), default="missing")
     generation_id: Mapped[str | None] = mapped_column(

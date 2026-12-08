@@ -12,7 +12,7 @@ Selection and application order remain a draft until **Apply**. **Cancel**, Esca
 
 The **Open Demo Reel** icon in a card's caption leaves the picker for that LoRA's Demo Reel in
 the main gallery: the dialog steps aside, the images arrive as the collection they are — the
-gallery's own cards, layouts, and grouping — and selections that had not been applied are still
+gallery's own cards, read in the reel's fixed order — and selections that had not been applied are still
 there on the way back. A LoRA without a thumbnail opens it from **Demo Reel** in its menu.
 Administrators configure shared prompt slots and idle generation recipes through
 the picker's **Demo Reel** subsection. Saved reel settings are independent of

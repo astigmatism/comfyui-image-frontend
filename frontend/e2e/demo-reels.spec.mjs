@@ -387,23 +387,19 @@ test("a Demo Reel is browsed in the main gallery, and a shared image offers only
   const first = cardOf(page, "reel-0");
   await expect(first.locator(".card-media img")).toHaveAttribute("data-thumbnail-state", "ready");
   await expect(first.locator(".checkpoint-name")).toHaveText("Flux Dev");
-  // The reel's two images came from two prompt slots, and the gallery reads them that way because
-  // the appliance said which run each belongs to: a section the viewer can select and compare,
-  // rather than the anonymous fallback drawn around each card when nobody answers.
-  const groups = page.locator("#gallery .prompt-group");
-  await expect(groups).toHaveCount(2);
-  await expect(groups.locator(".prompt-group-changes")).toHaveText(["First prompt", "First prompt"]);
-  await expect(page.locator("#gallery .prompt-group-select[disabled]")).toHaveCount(0);
-  // The other grouping a reel leans on, for the same reason: one section per checkpoint, counted
-  // by the appliance rather than by whatever happens to be on screen.
-  await page.locator('[data-gallery-layout="checkpoints"]').click();
-  await expect(page.locator('#gallery [aria-label^="Checkpoint Flux Dev"]')).toHaveCount(1);
-  await expect(page.locator('#gallery [aria-label^="Checkpoint Realvis"]')).toHaveCount(1);
-  await expect(page.locator("#gallery .checkpoint-group .prompt-group-count")).toHaveText([
-    "1 generation",
-    "1 generation",
-  ]);
-  await page.locator('[data-gallery-layout="grouped"]').click();
+  // The reel's wall is read in the reel's own fixed order - prompt slot first, then the reel's
+  // checkpoint order - as one flat wall: the appliance pages the images in that order and the
+  // gallery keeps it, so there are no prompt sections to re-sort behind the reel's back.
+  await expect(page.locator("#gallery .prompt-group")).toHaveCount(0);
+  const cardOrder = await page
+    .locator('#gallery [data-gallery-card="generation"]')
+    .evaluateAll((nodes) => nodes.map((node) => node.dataset.generationId));
+  expect(cardOrder).toEqual(["reel-0", "reel-1"]);
+  // The reel decides the order, not the browser, so the layout control steps aside while the
+  // reel is on screen - and the classic header still counts and selects the whole view.
+  await expect(page.locator("#gallery-layout-control")).toBeHidden();
+  await expect(page.locator(".classic-gallery-header")).toBeVisible();
+  await expect(page.locator(".classic-gallery-count")).toHaveText("2 generations");
   // ...with the reel's action row, and the administrator's two extra buttons on it.
   await revealCard(page, first);
   await expect(first.locator(".card-actions.demo-reel-card-actions > *")).toHaveCount(8);
@@ -449,6 +445,9 @@ test("a Demo Reel is browsed in the main gallery, and a shared image offers only
   expect(polls).toBeGreaterThanOrEqual(1);
   await page.evaluate(() => { window.location.hash = "#/"; });
   await expect(strip).toBeHidden();
+  // Walking back to a folder returns the layout control with the browser's stored choice: the
+  // reel took it away, and the personal gallery is exactly where the viewer left it.
+  await expect(page.locator("#gallery-layout-control")).toBeVisible();
   const pollsAfter = fixture.hits.status;
   await page.waitForTimeout(6_000);
   expect(fixture.hits.status).toBe(pollsAfter);

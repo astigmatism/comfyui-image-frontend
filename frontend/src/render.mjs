@@ -1643,6 +1643,7 @@ export function galleryMarkup(
     promptGroups = null,
     checkpointGroups = null,
     galleryLayout = "grouped",
+    ordered = false,
     hideThumbnails = false,
     checkpointTiers = {},
     actionsMarkup = cardActionsMarkup,
@@ -1658,7 +1659,9 @@ export function galleryMarkup(
     .join("");
   const classic = galleryLayout === "classic";
   const tileGrid = `${classic ? classicGalleryHeaderMarkup() : ""}${tiles ? `<div class="collection-grid">${tiles}</div>` : ""}`;
-  const flatCards = () => sortGenerationsNewestFirst(generations).map(cardMarkup).join("");
+  // An `ordered` wall - a Demo Reel's - arrives in the order the reel decides in and keeps it;
+  // every other view is re-sorted newest-first.
+  const flatCards = () => (ordered ? generations : sortGenerationsNewestFirst(generations)).map(cardMarkup).join("");
   // Three layouts of one card set: prompt sections, one plain grid, and sections by the generation
   // source that produced each card. All three keep the same newest-first card order inside them.
   const cards = classic ? `<div class="classic-gallery-grid">${flatCards()}</div>`

@@ -552,6 +552,30 @@ test("gallery defaults to newest request first regardless of input order", () =>
   assert.deepEqual(cardIds, ["newest", "previous", "oldest"]);
 });
 
+test("an ordered wall keeps the order it is given, whatever the acceptance times say", () => {
+  // A Demo Reel's wall arrives in the reel's own fixed order - prompt slot first, then the reel's
+  // checkpoint order - and the gallery must not re-sort it newest-first behind the reel's back.
+  const generation = (id, acceptedAt) => ({
+    id,
+    accepted_at: acceptedAt,
+    status: "succeeded",
+    workflow_display_name: "Moody",
+  });
+  const markup = galleryMarkup(
+    [
+      generation("slot1-checkpoint-a", "2026-07-14T12:00:00Z"),
+      generation("slot1-checkpoint-b", "2026-07-14T12:02:00Z"),
+      generation("slot2-checkpoint-a", "2026-07-14T12:01:00Z"),
+    ],
+    { galleryLayout: "classic", ordered: true },
+  );
+  const cardIds = Array.from(
+    markup.matchAll(/<article class="gallery-card[^"]*"[^>]* data-generation-id="([^"]+)"/g),
+    (match) => match[1],
+  );
+  assert.deepEqual(cardIds, ["slot1-checkpoint-a", "slot1-checkpoint-b", "slot2-checkpoint-a"]);
+});
+
 test("gallery and service regions render independent progressive startup states", () => {
   assert.match(galleryMarkup([], { status: "loading" }), /Loading gallery/);
   const failedGallery = galleryMarkup([], {

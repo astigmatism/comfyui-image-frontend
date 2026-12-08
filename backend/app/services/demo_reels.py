@@ -654,6 +654,13 @@ class DemoReelService:
         desired = {candidate.key: candidate for candidate in candidates}
         rows = list(session.scalars(select(DemoReelEntry)))
         existing = {(entry.reel_id, entry.slot_id, entry.checkpoint_id): entry for entry in rows}
+        # The reel's fixed display order: prompt slot first, then the reel's checkpoint order.
+        # Every pass rewrites it, so adding, removing, or re-ranking a checkpoint re-sequences
+        # the wall by rank position rather than by when an image happened to be generated.
+        for position, matrix_candidate in enumerate(candidates):
+            entry = existing.get(matrix_candidate.key)
+            if entry is not None and entry.display_order != position:
+                entry.display_order = position
         targets = []
         now = utcnow()
         for key, entry in existing.items():
@@ -704,13 +711,14 @@ class DemoReelService:
             }:
                 entry.state = "blocked" if candidate.error else "missing"
                 entry.error = candidate.error
-        for key, candidate in desired.items():
-            if key not in existing:
+        for position, candidate in enumerate(candidates):
+            if candidate.key not in existing:
                 session.add(
                     DemoReelEntry(
-                        reel_id=key[0],
-                        slot_id=key[1],
-                        checkpoint_id=key[2],
+                        reel_id=candidate.reel.id,
+                        slot_id=candidate.slot["id"],
+                        checkpoint_id=candidate.checkpoint_id,
+                        display_order=position,
                         signature=candidate.signature,
                         state="blocked" if candidate.error else "missing",
                         error=candidate.error,

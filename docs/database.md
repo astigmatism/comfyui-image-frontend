@@ -332,6 +332,17 @@ are read through the gallery now, so a copy is an ordinary gallery copy with the
 retry behaviour, and nothing writes a receipt any more. The table held no state anybody reads
 back, so the upgrade reads and rewrites nothing, and a downgrade simply recreates the empty table.
 
+Migration `f2a9c4d7e615` adds `demo_reel_entries.display_order`: the position an entry holds in
+the reel's fixed display order — prompt slot first, then the reel's checkpoint order — which is
+the order a reel's collection pages in, never acceptance order, so adding, removing, or
+re-ranking a checkpoint re-sequences the wall by rank position rather than putting the newest
+images at the top. Reconciliation rewrites it on every pass it runs, so it stays current with the
+matrix, and the upgrade backfills existing entries slot-major in checkpoint-id order — a
+deterministic placeholder the first reconciliation replaces with the rating account's real A/B
+order — numbering each reel on its own, because the order only means anything within one. No
+image and no file is read or rewritten by it, the entry signature does not include it, and a
+downgrade simply forgets the order and the wall returns to the gallery's acceptance order.
+
 Shared artifacts remain ordinary generation artifacts under the internal owner, and a reel's
 collection is the whole of the sharing rule. `services/shared_reads.py` answers, out of
 `demo_reels` alone, whether the collection a viewer is reading is a reel's; every read that takes

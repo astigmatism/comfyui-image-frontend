@@ -49,9 +49,17 @@ const GALLERY_LAYOUT_HINTS = {
   checkpoints: "Group every generation by the checkpoint that produced it",
 };
 
+// A Demo Reel's wall is read in the reel's own fixed order - prompt slot first, then the reel's
+// checkpoint order - as one flat wall: the reel decides that order, so the browser's layout choice
+// does not apply while a reel is on screen and the layout control steps aside. The stored choice
+// itself is never rewritten, and it is waiting for the viewer when they walk back to a folder.
+export function effectiveGalleryLayout(state) {
+  return state?.reel ? "classic" : normalizeGalleryLayout(state?.galleryLayout);
+}
+
 export function galleryLayoutMarkup(layout = "grouped") {
   const current = normalizeGalleryLayout(layout);
-  return `<div class="gallery-layout-control" role="group" aria-label="Gallery layout">${GALLERY_LAYOUTS.map((value) => `<button type="button" data-action="set-gallery-layout" data-gallery-layout="${value}" aria-pressed="${value === current}" title="${escapeHtml(GALLERY_LAYOUT_HINTS[value])}">${escapeHtml(GALLERY_LAYOUT_LABELS[value])}</button>`).join("")}</div>`;
+  return `<div id="gallery-layout-control" class="gallery-layout-control" role="group" aria-label="Gallery layout">${GALLERY_LAYOUTS.map((value) => `<button type="button" data-action="set-gallery-layout" data-gallery-layout="${value}" aria-pressed="${value === current}" title="${escapeHtml(GALLERY_LAYOUT_HINTS[value])}">${escapeHtml(GALLERY_LAYOUT_LABELS[value])}</button>`).join("")}</div>`;
 }
 
 export function classicGalleryHeaderMarkup() {

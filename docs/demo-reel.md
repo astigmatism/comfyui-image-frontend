@@ -3,7 +3,7 @@
 A Demo Reel is browsed where every other image is browsed: in the main gallery.
 **Demo Reels** in the top bar lists the LoRAs that are being developed, each with the
 picture its reel already supplies for it, and choosing one opens that reel as the
-collection it is — the gallery's own cards, layouts, paging, selection, filters, photo
+collection it is — the gallery's own cards, paging, selection, filters, photo
 viewer, and details dialog, with nothing reel-specific rebuilt behind them. The list
 opens the way the LoRA dialog presents the library: the reels under their group
 headings, in the order the administrator placed the groups there, because the dialog is
@@ -12,13 +12,18 @@ contradict it. A browser that prefers the old wall keeps it: the index's own **B
 group / A–Z** control switches between the two, and the choice is kept in that browser
 alone. The order is never a guess — every entry of the index names its group and the
 position that group holds in the dialog's order, read from the same grouping the dialog
-reads. Grouping does what the reel's own headings used to do: one slot's prompt, rendered
-across checkpoints, is one prompt run, so **Grouped** reads slot by slot and **By
-checkpoint** reads model family by family, both of them the gallery's own layouts
-rather than a reel's imitation of one. A section is therefore headed the way the
-gallery heads it — what changed between the prompts, and how many images are in the
-run — rather than by the slot's title, which is a thing of the settings that produce
-an image and not of the image.
+reads. The reel's wall itself is read in the reel's own fixed order, and that is the only
+order there is: prompt slot first — the order the settings hold the slots in — and within a
+slot the reel's checkpoint order, which is the rating account's A-then-B ranking. The order
+is a property of the reel and never of acceptance: a checkpoint graded later slides its
+images into their rank position inside every slot, one taken off the developed list leaves
+the rest exactly where they were, and re-ranking the grades moves the wall with them, so the
+newest image never sits at the top merely because it was made last. The wall is one flat
+grid — consecutive images sharing a prompt are that slot's checkpoints — and the gallery's
+own layout controls step aside while a reel is on screen, because the reel, not the browser,
+decides the order; a browser's stored layout choice is never rewritten and is waiting for the
+viewer when they walk back to a folder. Paging reads that same fixed order, and the classic
+header still counts the view and selects all of it.
 
 The images belong to the reel rather than to whoever is looking, so a browsing account can
 favorite, download, copy, recall, and re-run them, and cannot move or delete them: moving

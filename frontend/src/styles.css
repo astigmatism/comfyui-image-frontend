@@ -6104,6 +6104,8 @@ img[data-thumbnail-src]:not([data-thumbnail-state="ready"]) { opacity: 0; }
   border-radius: var(--radius);
   background: var(--surface-0);
 }
+/* A Demo Reel's wall is read in the reel's own fixed order, so the control steps aside there. */
+.gallery-layout-control[hidden] { display: none; }
 .gallery-layout-control button {
   min-height: 28px;
   padding: 3px 9px;

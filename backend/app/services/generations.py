@@ -18,7 +18,7 @@ if TYPE_CHECKING:
 
 from ..blocking import run_blocking
 from ..config import ComfyUIInstanceConfig
-from ..demo_reel_models import DemoReel
+from ..demo_reel_models import DemoReel, DemoReelEntry
 from ..domain.checkpoint_identity import generation_checkpoint_identity_v1
 from ..domain.compiler import CompileResult, WorkflowCompiler
 from ..domain.lora_stack import validate_lora_runtime
@@ -708,7 +708,23 @@ class GenerationService:
         read_owner = (
             resolve_read_owner(session, owner_id, collection_id) if collection_scoped else owner_id
         )
-        statement = select(*_summary_projection()).where(Generation.owner_id == read_owner)
+        # A Demo Reel's collection is read in the reel's fixed order - prompt slot first, then the
+        # reel's checkpoint order - and never in acceptance order, so the wall does not depend on
+        # when an image happened to be generated. A collection is shared exactly when demo_reels
+        # says it is a reel's, and resolve_read_owner has already answered that: a read owner other
+        # than the viewer is a reel's collection. Every reel image that is visible is the product
+        # of exactly one entry, and the entry carries that order; generation IDs are unique across
+        # entries, so joining on the generation needs no reel identity of its own.
+        reel_order = collection_scoped and collection_id is not None and read_owner != owner_id
+        if reel_order:
+            statement = select(
+                *_summary_projection(), DemoReelEntry.display_order.label("reel_order")
+            ).where(Generation.owner_id == read_owner)
+            statement = statement.join(
+                DemoReelEntry, DemoReelEntry.generation_id == Generation.id
+            ).where(DemoReelEntry.display_order.is_not(None))
+        else:
+            statement = select(*_summary_projection()).where(Generation.owner_id == read_owner)
         if filters is not None and filters.filtered:
             statement = statement.where(gallery_filter_predicate(session, owner_id, filters))
         if collection_scoped:
@@ -718,25 +734,42 @@ class GenerationService:
             else:
                 statement = statement.where(Generation.collection_id == collection_id)
         if cursor:
-            cursor_time, cursor_id = _decode_cursor(cursor)
-            statement = statement.where(
-                or_(
-                    Generation.accepted_at < cursor_time,
-                    and_(Generation.accepted_at == cursor_time, Generation.id < cursor_id),
+            cursor_key, cursor_id = _decode_cursor(cursor)
+            if reel_order:
+                # The reel's order is ascending, so the next page resumes *after* the cursor.
+                statement = statement.where(
+                    or_(
+                        DemoReelEntry.display_order > cursor_key,
+                        and_(
+                            DemoReelEntry.display_order == cursor_key,
+                            Generation.id > cursor_id,
+                        ),
+                    )
                 )
-            )
-        result_rows = list(
-            session.execute(
-                statement.order_by(Generation.accepted_at.desc(), Generation.id.desc()).limit(
-                    limit + 1
+            else:
+                statement = statement.where(
+                    or_(
+                        Generation.accepted_at < cursor_key,
+                        and_(Generation.accepted_at == cursor_key, Generation.id < cursor_id),
+                    )
                 )
-            )
-        )
+        if reel_order:
+            statement = statement.order_by(DemoReelEntry.display_order.asc(), Generation.id.asc())
+        else:
+            statement = statement.order_by(Generation.accepted_at.desc(), Generation.id.desc())
+        result_rows = list(session.execute(statement.limit(limit + 1)))
         has_more = len(result_rows) > limit
         rows = [_summary_row(row) for row in result_rows[:limit]]
-        next_cursor = (
-            _encode_cursor(rows[-1].accepted_at, rows[-1].id) if has_more and rows else None
-        )
+        next_cursor = None
+        if has_more and rows:
+            # The reel's cursor resumes after the last row's fixed position; a personal
+            # collection's resumes after the last row's acceptance time, as it always did.
+            sort_key = (
+                result_rows[limit - 1]._mapping["reel_order"]
+                if reel_order
+                else rows[-1].accepted_at
+            )
+            next_cursor = _encode_cursor(sort_key, rows[-1].id)
         context = self._summary_context(session, owner_id=read_owner, viewer_id=owner_id, rows=rows)
         return GenerationPage(
             items=[self._project_summary(row, context) for row in rows],
@@ -1785,10 +1818,15 @@ def _generation_duration_seconds(
     return max(0.0, (completed_at - started_at).total_seconds())
 
 
-def _encode_cursor(accepted_at: datetime, generation_id: str) -> str:
-    raw = json.dumps(
-        {"accepted_at": accepted_at.isoformat(), "id": generation_id}, separators=(",", ":")
-    ).encode("utf-8")
+def _encode_cursor(sort_key: datetime | int, generation_id: str) -> str:
+    payload: dict[str, Any] = {"id": generation_id}
+    if isinstance(sort_key, datetime):
+        payload["accepted_at"] = sort_key.isoformat()
+    else:
+        # A reel's collection is paged in its fixed display order, so its cursor carries the
+        # integer position the next page resumes after rather than a timestamp.
+        payload["order"] = sort_key
+    raw = json.dumps(payload, separators=(",", ":")).encode("utf-8")
     return base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
 
 
@@ -1816,14 +1854,18 @@ def _public_mapping(value: Any) -> dict[str, Any]:
     return projected if isinstance(projected, dict) else {}
 
 
-def _decode_cursor(value: str) -> tuple[datetime, str]:
+def _decode_cursor(value: str) -> tuple[datetime | int, str]:
     try:
         padded = value + "=" * (-len(value) % 4)
         payload = json.loads(base64.urlsafe_b64decode(padded).decode("utf-8"))
-        timestamp = datetime.fromisoformat(payload["accepted_at"])
         generation_id = str(payload["id"])
-        if timestamp.tzinfo is None:
-            timestamp = timestamp.replace(tzinfo=UTC)
-        return timestamp, generation_id
+        if "accepted_at" in payload:
+            timestamp = datetime.fromisoformat(payload["accepted_at"])
+            if timestamp.tzinfo is None:
+                timestamp = timestamp.replace(tzinfo=UTC)
+            return timestamp, generation_id
+        if "order" in payload:
+            return int(payload["order"]), generation_id
+        raise KeyError("accepted_at")
     except (ValueError, KeyError, TypeError, json.JSONDecodeError) as exc:
         raise AppError("invalid_cursor", "Pagination cursor is invalid.") from exc

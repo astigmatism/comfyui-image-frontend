@@ -640,7 +640,7 @@ database session is released before assembly begins, so a large archive does not
 
 | Method | Route | Purpose |
 |---|---|---|
-| `GET` | `/api/generations?limit=40&cursor=...&collection_id=` | Newest-first page of the viewer's own images, or of one collection's; the parameter also names a [Demo Reel's](#lora-demo-reels) collection, whose images the viewer reads but does not own |
+| `GET` | `/api/generations?limit=40&cursor=...&collection_id=` | Newest-first page of the viewer's own images, or of one collection's; the parameter also names a [Demo Reel's](#lora-demo-reels) collection, whose images the viewer reads but does not own. A Demo Reel's collection pages in the reel's fixed order — prompt slot first, then the reel's checkpoint order — with a cursor that resumes that order, never in acceptance order |
 | `GET` | `/api/generations/{id}` | Complete detail of an image the viewer owns or may read in a Demo Reel |
 | `GET` | `/api/generations/{id}/recall` | Exact current-publication recall payload |
 | `POST` | `/api/generations/{id}/cancel` | Request running cancellation, or cancel and delete a queued item (`204`) |
@@ -1179,11 +1179,13 @@ only the reel can perform.
 | `POST` | `/api/demo-reels/{library}/{identity}/actions` | Administrator's acts on the reel itself — `delete`/`regenerate` an image, `retry` failed entries, `pause`/`resume` with `revision`; a non-administrator gets 403 |
 | `POST` | `/api/demo-reels/{library}/{identity}/prompt-rerun/preview` | Preview retained prompts before a personal re-run |
 
-Reading a reel is the gallery: `GET /api/generations?collection_id=…`, the detail, recall,
-artifact content and thumbnail routes, `GET /api/gallery/items`, `/api/gallery/checkpoints`,
-the prompt-group routes, and `POST /api/gallery/download` all accept the reel's collection and
-its images. The rows stay the system account's, so the reads that answer *about the viewer* —
-`is_favorite`, the favorites filter, and the hidden checkpoint ranks — stay the viewer's own.
+Reading a reel is the gallery: `GET /api/generations?collection_id=…` — which pages the reel's
+images in the reel's fixed order, prompt slot first and then the reel's checkpoint order — the
+detail, recall, artifact content and thumbnail routes, `GET /api/gallery/items`,
+`/api/gallery/checkpoints`, the prompt-group routes, and `POST /api/gallery/download` all accept
+the reel's collection and its images. The rows stay the system account's, so the reads that
+answer *about the viewer* — `is_favorite`, the favorites filter, and the hidden checkpoint ranks
+— stay the viewer's own.
 Writes are allowed where the result is the viewer's own: favoriting, downloading, and copying
 into one of their collections. Moving or deleting a reel image is not offered, because it would
 move or delete what everybody is looking at; an administrator does that to the reel itself with

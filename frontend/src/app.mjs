@@ -49,6 +49,7 @@ import {
   shouldAutoApply,
 } from "./expectation-check.mjs";
 import {
+  effectiveGalleryLayout,
   favoritesFilterActive,
   favoritesFilterPresentation,
   favoritesMode,
@@ -3533,6 +3534,8 @@ function deriveReelView() {
   syncReelStatusPolling();
   // The strip belongs to the reel view, so leaving one for a folder takes it away on the spot.
   syncReelStatusStrip();
+  // The layout control belongs to the personal gallery, so a reel takes it away on the spot too.
+  syncGalleryLayoutControlVisibility();
   return changed;
 }
 
@@ -3638,6 +3641,15 @@ async function loadReels(signal = applicationStartupController?.signal) {
 function syncReelsLaunchButton() {
   const button = document.querySelector(".demo-reels-launch-button");
   if (button) button.hidden = !state.reels.length;
+}
+
+// The layout control is part of the shell too, and a Demo Reel's wall is read in the reel's own
+// fixed order rather than in any layout the browser chooses, so the control steps aside while a
+// reel is on screen. The stored choice is never rewritten: it is waiting for the viewer when they
+// walk back to a folder, and this only ever shows or hides the control.
+function syncGalleryLayoutControlVisibility() {
+  const control = document.querySelector("#gallery-layout-control");
+  if (control) control.hidden = Boolean(state.reel);
 }
 
 // Opening a reel from the LoRA manager names a LoRA; the gallery wants a collection. The index is
@@ -3924,14 +3936,18 @@ async function loadStartupGallery(
     )
       return;
     const currentById = new Map(state.generations.map((item) => [item.id, item]));
-    const incoming = sortGenerationsNewestFirst(Array.isArray(page.items) ? page.items : []);
+    // A Demo Reel's wall keeps the order the reel decides in; every other view arrives newest-first.
+    const incoming = state.reel
+      ? (Array.isArray(page.items) ? page.items : [])
+      : sortGenerationsNewestFirst(Array.isArray(page.items) ? page.items : []);
     startupGalleryBoundary = {
       oldest: incoming.length ? incoming[incoming.length - 1] : null,
     };
-    state.generations = sortGenerationsNewestFirst([
+    const merged = [
       ...state.generations,
       ...incoming.filter((item) => !currentById.has(item.id)),
-    ]);
+    ];
+    state.generations = state.reel ? merged : sortGenerationsNewestFirst(merged);
     state.nextCursor = page.next_cursor;
     state.galleryStatus = "ready";
     state.galleryMessage = null;
@@ -6447,10 +6463,15 @@ function renderGallery() {
     if (sentinel) sentinel.hidden = true;
     return;
   }
-  state.generations = sortGenerationsNewestFirst(state.generations);
-  gallery.classList.toggle("has-prompt-groups", state.galleryLayout === "grouped");
-  gallery.classList.toggle("has-classic-gallery", state.galleryLayout === "classic");
-  gallery.classList.toggle("has-checkpoint-groups", state.galleryLayout === "checkpoints");
+  // A Demo Reel's wall keeps the order the reel decides in - prompt slot first, then the reel's
+  // checkpoint order - and reads as one flat classic wall; every other view keeps the newest-first
+  // order this gallery has always used and the browser's own layout choice.
+  const ordered = Boolean(state.reel);
+  if (!ordered) state.generations = sortGenerationsNewestFirst(state.generations);
+  const layout = effectiveGalleryLayout(state);
+  gallery.classList.toggle("has-prompt-groups", layout === "grouped");
+  gallery.classList.toggle("has-classic-gallery", layout === "classic");
+  gallery.classList.toggle("has-checkpoint-groups", layout === "checkpoints");
   const groupFocus = document.activeElement?.closest(".prompt-group-header") ? { ...document.activeElement.dataset } : null;
   const focused = gallery.contains(document.activeElement) ? document.activeElement : null;
   const focusedCard = focused?.closest("[data-gallery-card]");
@@ -6466,9 +6487,10 @@ function renderGallery() {
       currentCollectionId: state.currentCollectionId,
       favoritesMode: mode,
       excludedCheckpointRanks: excludedCheckpointRanks(state),
-      promptGroups: state.galleryLayout === "grouped" ? galleryGroups?.options() : null,
-      checkpointGroups: state.galleryLayout === "checkpoints" ? galleryCheckpoints?.options() : null,
-      galleryLayout: state.galleryLayout,
+      promptGroups: layout === "grouped" ? galleryGroups?.options() : null,
+      checkpointGroups: layout === "checkpoints" ? galleryCheckpoints?.options() : null,
+      galleryLayout: layout,
+      ordered,
       hideThumbnails: currentViewHidesThumbnails(),
       checkpointTiers: state.checkpointTiers,
       // A reel's cards are the gallery's cards with the reel's action row, and an empty reel
@@ -6490,8 +6512,8 @@ function renderGallery() {
     const key = Object.keys(groupFocus)[0];
     [...gallery.querySelectorAll(".prompt-group-header button")].find((button) => button.dataset[key] === groupFocus[key])?.focus({ preventScroll: true });
   }
-  galleryGroups?.afterRender();
-  galleryCheckpoints?.afterRender();
+  if (layout === "grouped") galleryGroups?.afterRender();
+  if (layout === "checkpoints") galleryCheckpoints?.afterRender();
   gallerySelection?.sync();
   const sentinel = document.querySelector("#gallery-sentinel");
   if (sentinel) sentinel.hidden = !galleryNextCursor();
@@ -6770,17 +6792,18 @@ function loadMore() {
   state.loadingMore = true;
   const navigationToken = collectionNavigationToken;
   const requestRoute = currentGalleryRoute();
-  const requestedLayout = state.galleryLayout;
+  const requestedLayout = effectiveGalleryLayout(state);
   const originalCursor = galleryNextCursor();
   // Only the prompt-group layout skips history: a collapsed group resumes past its members, while
-  // classic and by-source page straight through the view in acceptance order.
+  // classic and by-source page straight through the view in acceptance order. A Demo Reel's wall
+  // pages straight through in the reel's own order.
   const cursor = requestedLayout === "grouped" ? galleryGroups?.paginationCursor(originalCursor) || originalCursor : originalCursor;
   const { controller, unlink } = galleryReadController();
   galleryPageController = controller;
   const request = (async () => {
     try {
       const page = await api(galleryPageUrl(cursor, requestRoute), { signal: controller.signal, deadlineMs: 15_000, operation: "Gallery page" });
-      if (controller.signal.aborted || navigationToken !== collectionNavigationToken || requestRoute !== currentGalleryRoute() || requestedLayout !== state.galleryLayout) return;
+      if (controller.signal.aborted || navigationToken !== collectionNavigationToken || requestRoute !== currentGalleryRoute() || requestedLayout !== effectiveGalleryLayout(state)) return;
       if (page.next_cursor && [cursor, originalCursor].includes(page.next_cursor)) throw new Error("The gallery page did not advance. Try again.");
       if (cursor !== originalCursor && !state.gallerySkippedCursor) state.gallerySkippedCursor = originalCursor;
       const known = new Set(state.generations.map((item) => item.id));
@@ -7161,8 +7184,10 @@ function photoViewerNavigation(id) {
 function photoViewerNavigationItems(id) {
   const generations = photoViewerGenerations();
   const anchor = photoViewerGeneration(id);
-  return anchor && !generations.some((item) => item.id === id)
-    ? sortGenerationsNewestFirst([...generations, anchor]) : generations;
+  if (!anchor || generations.some((item) => item.id === id)) return generations;
+  const withAnchor = [...generations, anchor];
+  // A Demo Reel's viewer follows the reel's fixed order; every other viewer follows acceptance.
+  return state.reel ? withAnchor : sortGenerationsNewestFirst(withAnchor);
 }
 
 function photoViewerGenerationDock() {

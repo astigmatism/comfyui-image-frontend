@@ -2,7 +2,7 @@ import { api } from "./api.mjs";
 import { pushSelectionToComfyUI } from "./comfyui-push.mjs";
 import { icon } from "./icons.mjs";
 import { collectionSubtree, collectionTreeRows, escapeHtml } from "./lib.mjs";
-import { favoritesMode, galleryFilterActive, galleryFilterSignature, galleryGenerationMatches, galleryViewChecked, galleryViewKeys, galleryViewParameters, galleryViewScope } from "./gallery-view.mjs";
+import { effectiveGalleryLayout, favoritesMode, galleryFilterActive, galleryFilterSignature, galleryGenerationMatches, galleryViewChecked, galleryViewKeys, galleryViewParameters, galleryViewScope } from "./gallery-view.mjs";
 import { checkpointInventoryUrl, checkpointSelectionScope } from "./gallery-checkpoints.mjs";
 // The selection toolbar has to know what a Demo Reel forbids, and that rule belongs to the
 // feature rather than being guessed here: a reel's images are the appliance's, not the viewer's.
@@ -149,7 +149,7 @@ export function bindGallerySelection(root, { getState, refresh, notify, openReru
   }
 
   function syncView() {
-    const classic = getState().galleryLayout === "classic";
+    const classic = effectiveGalleryLayout(getState()) === "classic";
     if ((classic || selectedScope) && getState().session && inventorySignature !== viewSignature()) void loadInventory();
     const header = root.querySelector(".classic-gallery-header");
     if (!header) return;
@@ -291,7 +291,7 @@ export function bindGallerySelection(root, { getState, refresh, notify, openReru
     const focused = host.contains(document.activeElement) ? document.activeElement : null;
     const plan = selectionPlan(selected, selectionState());
     const tools = demoReelToolbarTools(state.reel);
-    const classic = state.galleryLayout === "classic";
+    const classic = effectiveGalleryLayout(state) === "classic";
     const all = classic ? galleryViewChecked(inventory, selected) === "true" : visibleCards.length > 0 && visibleCards.every((card) => selected.has(keyFor(card)));
     // Keep buttons connected through pointer presses and focus-driven refreshes.
     // Replacing a focused button fires focusout, which refreshes application state
@@ -543,7 +543,7 @@ export function bindGallerySelection(root, { getState, refresh, notify, openReru
     event.preventDefault(); event.stopImmediatePropagation();
     if (busy) return;
     if (action === "all") {
-      if (getState().galleryLayout === "classic") void selectView(false);
+      if (effectiveGalleryLayout(getState()) === "classic") void selectView(false);
       else { addKeys(cards().map(keyFor)); sync(); }
     }
     else if (action === "clear") finish();
@@ -567,11 +567,11 @@ export function bindGallerySelection(root, { getState, refresh, notify, openReru
     if (event.target.name === "bulk_collection_id") updateTransferControls();
   });
   root.addEventListener("keydown", (event) => {
-    if ((!selecting && getState().galleryLayout !== "classic") || busy || activeDialog() || event.target.closest("input, textarea, select, [contenteditable=true]")) return;
+    if ((!selecting && effectiveGalleryLayout(getState()) !== "classic") || busy || activeDialog() || event.target.closest("input, textarea, select, [contenteditable=true]")) return;
     if (event.key === "Escape") { event.preventDefault(); event.stopImmediatePropagation(); finish(); }
     else if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "a") {
       event.preventDefault();
-      if (getState().galleryLayout === "classic") void selectView(false);
+      if (effectiveGalleryLayout(getState()) === "classic") void selectView(false);
       else { addKeys(cards().map(keyFor)); sync(); }
     }
   }, true);

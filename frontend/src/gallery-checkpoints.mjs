@@ -84,8 +84,10 @@ export function bindGalleryCheckpoints(
   let retryTimer = null;
   let retryCount = 0;
   const collapsed = new Set();
+  // A Demo Reel's wall reads in the reel's own fixed order, so the by-checkpoint layout never
+  // applies to it and its counts are never asked for.
   const active = () =>
-    getState().galleryLayout === "checkpoints" && Boolean(getState().session?.authenticated);
+    getState().galleryLayout === "checkpoints" && !getState().reel && Boolean(getState().session?.authenticated);
   const stateRoute = () =>
     `${getState().session?.user?.id || getState().session?.user?.username || ""}:${galleryFilterSignature(getState())}`;
 
