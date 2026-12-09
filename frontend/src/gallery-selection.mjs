@@ -373,7 +373,7 @@ export function bindGallerySelection(root, { getState, refresh, notify, openReru
 
   function addKeys(keys) {
     const next = new Set([...selected, ...keys]);
-    if (!selectedScope && next.size > 500) { notify("Select at most 500 items at a time, or use Select all in Classic view.", "error"); return; }
+    if (!selectedScope && next.size > 500) { notify("Select at most 500 items at a time, or use Select all in the By Sequence view.", "error"); return; }
     selected = next;
   }
 

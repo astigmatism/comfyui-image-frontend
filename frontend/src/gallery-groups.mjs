@@ -181,9 +181,9 @@ export function bindGalleryGroups(root, { getState, render, appendMembers, notif
     if (active && !active.isConnected) closePreview();
     const state = getState();
     if (!state.session?.authenticated) return;
-    // The prompt-group lookup serves the grouped layout and a Demo Reel's wall: a folder's classic
-    // and by-source layouts list cards plainly and never ask which prompt made them, while a reel
-    // asks so that its sections can be headed by the prompt slot they hold.
+    // The prompt-group lookup serves the By Prompt layout and a Demo Reel's wall: a folder's By
+    // Sequence and By Checkpoint layouts list cards plainly and never ask which prompt made them,
+    // while a reel asks so that its sections can be headed by the prompt slot they hold.
     if (state.galleryLayout !== "grouped" && !state.reel) {
       controller?.abort(); closePreview(); clearTimeout(retryTimer); signature = null;
       return;

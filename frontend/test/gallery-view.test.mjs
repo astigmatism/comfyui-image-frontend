@@ -43,17 +43,25 @@ test("whole-view checked state includes unloaded items and never selects a new a
   assert.equal(galleryViewChecked(inventory, selected), "mixed");
 });
 
-test("layout defaults to grouped; scope restricts Home and Favorites explicitly", () => {
+test("layout defaults to By Prompt; scope restricts Home and Favorites explicitly", () => {
   assert.match(galleryLayoutMarkup(), /data-gallery-layout="grouped" aria-pressed="true"/);
   assert.match(galleryLayoutMarkup("classic"), /data-gallery-layout="classic" aria-pressed="true"/);
-  // Three layouts, exactly one ever pressed: by-checkpoint is another answer about the same cards,
+  // Three layouts, exactly one ever pressed: By Checkpoint is another answer about the same cards,
   // not a filter that hides them, so it sits here rather than beside Favorites.
   for (const layout of ["grouped", "classic", "checkpoints"]) {
     const markup = galleryLayoutMarkup(layout);
     assert.equal((markup.match(/aria-pressed="true"/g) || []).length, 1);
     assert.match(markup, new RegExp(`data-gallery-layout="${layout}" aria-pressed="true"`));
   }
-  assert.match(galleryLayoutMarkup("checkpoints"), />By checkpoint<\/button>/);
+  // The three names, and the order the toolbar offers them in: By Prompt, By Checkpoint, By
+  // Sequence. The stored layout names are older than these labels and are not renamed with them,
+  // so a browser keeps the layout it chose.
+  const toolbar = galleryLayoutMarkup();
+  assert.deepEqual(
+    [...toolbar.matchAll(/data-gallery-layout="(\w+)"[^>]*>([^<]+)</g)].map((match) => [match[1], match[2]]),
+    [["grouped", "By Prompt"], ["checkpoints", "By Checkpoint"], ["classic", "By Sequence"]],
+  );
+  assert.match(toolbar, />By Checkpoint<\/button>/);
   // The name the third layout had while it grouped by published source means this same slot.
   assert.equal((galleryLayoutMarkup("sources").match(/aria-pressed="true"/g) || []).length, 1);
   assert.match(galleryLayoutMarkup("sources"), /data-gallery-layout="checkpoints" aria-pressed="true"/);
@@ -61,7 +69,7 @@ test("layout defaults to grouped; scope restricts Home and Favorites explicitly"
   assert.deepEqual(galleryViewScope({ currentCollectionId: "studies", favoritesMode: "favorites" }), { collection_id: "studies", favorites_only: true, unfavorited_only: false });
   assert.deepEqual(galleryViewScope({ currentCollectionId: "studies", favoritesMode: "unfavorited" }), { collection_id: "studies", favorites_only: false, unfavorited_only: true });
   assert.match(galleryMarkup([], { galleryLayout: "classic" }), /data-select-view/);
-  // The whole-view header belongs to classic alone; by-checkpoint selects one section at a time.
+  // The whole-view header belongs to By Sequence alone; By Checkpoint selects one section at a time.
   assert.doesNotMatch(galleryMarkup([], { galleryLayout: "checkpoints", checkpointGroups: {} }), /data-select-view|classic-gallery-header/);
 });
 

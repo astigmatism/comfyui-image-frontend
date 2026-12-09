@@ -88,7 +88,7 @@ async function fixture(page, { count = 135, activity = false } = {}) {
   await expect(rankButton(page, "C")).toHaveCount(0);
   await expect(page.getByRole("group", { name: "Visible model ranks" })).toHaveCount(0);
   await expect(page.getByRole("button", { name: "Favorites", exact: true })).toBeVisible();
-  await expect(page.getByRole("button", { name: "Classic", exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "By Sequence", exact: true })).toBeVisible();
   return data;
 }
 
@@ -130,7 +130,7 @@ test("all-off recovery preserves Favorites; filters survive layout and folder ch
   await expect.poll(() => lastFilter(data)).toEqual([]);
   await toggleRank(page, "C");
   await expect.poll(() => lastFilter(data)).toEqual(["C"]);
-  await page.getByRole("button", { name: "Grouped", exact: true }).click();
+  await page.getByRole("button", { name: "By Prompt", exact: true }).click();
   await expect.poll(() => lastFilter(data)).toEqual(["C"]);
   await page.evaluate(() => { window.location.hash = "#/c/folder"; });
   await expect(page).toHaveURL(/#\/c\/folder$/);
@@ -146,7 +146,7 @@ test("all-off recovery preserves Favorites; filters survive layout and folder ch
 test("group counts and selection use matching members and filter changes clear selections", async ({ page }) => {
   await fixture(page);
   await onlyAB(page);
-  await page.getByRole("button", { name: "Grouped", exact: true }).click();
+  await page.getByRole("button", { name: "By Prompt", exact: true }).click();
   const select = page.getByRole("checkbox", { name: "Select group of 54 generations" });
   await expect(select).toBeEnabled();
   await select.click();

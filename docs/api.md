@@ -966,7 +966,7 @@ The transcription request is multipart with one `file` field whose media type is
 | `PUT` | `/api/collections/{id}/favorite` | Idempotently bookmark an owned collection; returns updated `Collection` |
 | `DELETE` | `/api/collections/{id}/favorite` | Remove collection bookmark; returns `204` |
 | `GET` | `/api/preferences` | Read owner gallery scale/layout and checkpoint tiers; legacy source rating/color fields remain for stored-data compatibility |
-| `PUT` | `/api/preferences` | Persist a scale from 0 through 100, a grouped, classic, or by-checkpoint layout, and/or account-wide checkpoint ranks; legacy source rating/color updates remain accepted |
+| `PUT` | `/api/preferences` | Persist a scale from 0 through 100, a by-prompt, by-checkpoint, or by-sequence layout, and/or account-wide checkpoint ranks; legacy source rating/color updates remain accepted |
 
 `gallery_scale` and `settings.gallery_layout` are the account's copy of the gallery view, which
 seeds a browser that has never chosen one; while it holds no view of its own a browser echoes those

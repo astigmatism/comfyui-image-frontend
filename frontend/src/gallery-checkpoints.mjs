@@ -2,10 +2,10 @@ import { api } from "./api.mjs";
 import { galleryFilterSignature, galleryViewParameters, galleryViewScope } from "./gallery-view.mjs";
 import { escapeHtml, sortGenerationsNewestFirst } from "./lib.mjs";
 
-// The By-checkpoint layout answers a question Grouped cannot: which model made these images. Cards
-// keep their chronological order inside a section, and sections are ordered by their newest member,
-// so the view never has to know the whole history up front — while a section can still say how much
-// of it is on screen, because the server counts that checkpoint directly.
+// The By Checkpoint layout answers a question By Prompt does not: which model made these images.
+// Cards keep their chronological order inside a section, and sections are ordered by their newest
+// member, so the view never has to know the whole history up front — while a section can still say
+// how much of it is on screen, because the server counts that checkpoint directly.
 
 // A generation belongs to the checkpoint identity recorded when it was accepted. That identity is
 // resolved from the workflow's private checkpoint binding, so the same model stays one section
@@ -84,7 +84,7 @@ export function bindGalleryCheckpoints(
   let retryTimer = null;
   let retryCount = 0;
   const collapsed = new Set();
-  // A Demo Reel's wall reads in the reel's own fixed order, so the by-checkpoint layout never
+  // A Demo Reel's wall reads in the reel's own fixed order, so the By Checkpoint layout never
   // applies to it and its counts are never asked for.
   const active = () =>
     getState().galleryLayout === "checkpoints" && !getState().reel && Boolean(getState().session?.authenticated);

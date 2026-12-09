@@ -3,7 +3,7 @@ import { expect, test } from "@playwright/test";
 // What this browser remembers of the gallery: grouping and card size, kept apart from the account.
 const storedView = (page) => page.evaluate(() => localStorage.getItem("cif.gallery-view.v1"));
 
-async function fixture(page, { count = 525, activity = false, folderPreviews = true, layout = "Grouped" } = {}) {
+async function fixture(page, { count = 525, activity = false, folderPreviews = true, layout = "By Prompt" } = {}) {
   const data = { arrivals: [], requests: [], operations: [], failInventory: false };
   const settings = { gallery_layout: "grouped", prompt_generation: { enabled: false, active_source: null, sources: {} }, active_source: null, runtime_id: null, sources: {}, model_selections: {}, quantity: 1, control_sections: {}, recent_resolutions: {}, creative_direction: "", assistant_mode: "refine", assistant_think: true, assistant_instructions: {}, use_creative_direction: false, max_generations: 200 };
   let preferences = { settings_initialized: true, settings, revision: 1, gallery_scale: 20, checkpoint_tiers: {} };
@@ -95,10 +95,10 @@ async function fixture(page, { count = 525, activity = false, folderPreviews = t
 const all = (page) => page.getByRole("checkbox", { name: "Select all items in this view" });
 const selectedCount = (page) => page.locator("#gallery-selection-toolbar .selection-count");
 
-test("by checkpoint gathers one model's generations, loaded or not, and selects them whole", async ({ page }) => {
+test("By Checkpoint gathers one model's generations, loaded or not, and selects them whole", async ({ page }) => {
   const data = await fixture(page, { count: 60 });
   await page.evaluate(() => { window.originalCard = document.querySelector('[data-gallery-card="generation"]'); });
-  await page.getByRole("button", { name: "By checkpoint", exact: true }).click();
+  await page.getByRole("button", { name: "By Checkpoint", exact: true }).click();
   // Three sections in newest-activity order, named by the model that made them, although every one
   // of them ran on the same published workflow. The oldest generations recorded no checkpoint, and
   // their section admits that instead of naming a model it cannot know.
@@ -142,7 +142,7 @@ test("by checkpoint gathers one model's generations, loaded or not, and selects 
   // The view is this browser's own choice, like the other two layouts.
   await expect.poll(() => storedView(page)).toBe(JSON.stringify({ layout: "checkpoints", scale: 20 }));
   await page.reload();
-  await expect(page.getByRole("button", { name: "By checkpoint", exact: true })).toHaveAttribute("aria-pressed", "true");
+  await expect(page.getByRole("button", { name: "By Checkpoint", exact: true })).toHaveAttribute("aria-pressed", "true");
   await expect(page.locator(".checkpoint-group")).toHaveCount(3);
 });
 
@@ -151,7 +151,7 @@ test("a checkpoint section header stays usable at narrow widths, where its name 
   // holds. It truncates rather than pushing the count, the collapse control, or the selection
   // checkbox out of the header or off the screen.
   await fixture(page, { count: 12 });
-  await page.getByRole("button", { name: "By checkpoint", exact: true }).click();
+  await page.getByRole("button", { name: "By Checkpoint", exact: true }).click();
   for (const width of [1280, 800, 480, 390, 320]) {
     await page.setViewportSize({ width, height: 900 });
     const header = page.locator(".checkpoint-group .prompt-group-header").first();
@@ -170,20 +170,66 @@ test("a checkpoint section header stays usable at narrow widths, where its name 
   await page.setViewportSize({ width: 1280, height: 900 });
 });
 
-test("a browser that chose the third layout by its retired name keeps that choice", async ({ page }) => {
+test("a browser that chose the checkpoint layout by its retired name keeps that choice", async ({ page }) => {
   // The layout grouped by published source first, and a browser that chose it holds that name in
   // its own storage. It means the same slot, so it names the checkpoint layout on arrival instead
   // of falling back to the account default and showing the user a layout they never asked for.
   await page.addInitScript(() => localStorage.setItem("cif.gallery-view.v1", JSON.stringify({ layout: "sources", scale: 20 })));
-  await fixture(page, { count: 30, layout: "By checkpoint" });
-  await expect(page.getByRole("button", { name: "By checkpoint", exact: true })).toHaveAttribute("aria-pressed", "true");
+  await fixture(page, { count: 30, layout: "By Checkpoint" });
+  await expect(page.getByRole("button", { name: "By Checkpoint", exact: true })).toHaveAttribute("aria-pressed", "true");
   await expect(page.locator(".checkpoint-group")).toHaveCount(3);
 });
 
-test("classic selection spans unloaded cards, supports exclusions, and persists layout and scale", async ({ page }) => {
+test("full-screen browsing walks the order the chosen layout paints, with the arrows and the keys", async ({ page }) => {
+  // Twelve cards on one page and three checkpoints, so the whole walk is loaded and nothing is
+  // paged in behind it. The gallery draws By Checkpoint as three sections; the viewer has to step
+  // through them the way they are drawn rather than falling back to the acceptance order under them.
+  await fixture(page, { count: 12 });
+  const painted = () => page.locator('#gallery [data-gallery-card="generation"]').evaluateAll((nodes) => nodes.map((node) => node.dataset.generationId));
+  expect(await painted()).toEqual(["g0", "g1", "g2", "g3", "g4", "g5", "g6", "g7", "g8", "g9", "g10", "g11"]);
+
+  await page.getByRole("button", { name: "By Checkpoint", exact: true }).click();
+  // Three sections, newest model first, and the cards inside each of them newest first.
+  await expect(page.locator(".checkpoint-group")).toHaveCount(3);
+  const sectionOrder = await painted();
+  expect(sectionOrder).toEqual(["g0", "g3", "g6", "g9", "g1", "g4", "g7", "g10", "g2", "g5", "g8", "g11"]);
+
+  const viewer = page.locator("#photo-viewer");
+  const frame = () => viewer.locator(".photo-viewer-frame");
+  await page.locator('[data-action="open-photo"][data-generation-id="g0"]').evaluate((button) => button.click());
+  await expect(viewer).toBeVisible();
+  await expect(frame()).toHaveAttribute("data-photo-generation-id", "g0");
+  // The on-screen arrow first: › is "older", and it has to land on the next card the gallery shows.
+  const visited = [];
+  for (const id of sectionOrder.slice(1)) {
+    await viewer.locator('[data-action="navigate-photo"][data-direction="older"]').click();
+    await expect(frame()).toHaveAttribute("data-photo-generation-id", id);
+    visited.push(id);
+  }
+  expect(visited).toEqual(sectionOrder.slice(1));
+  await viewer.locator('[data-action="close-photo"]').click();
+  await expect(viewer).toBeHidden();
+
+  // The keyboard walks the same sequence, and ‹ walks it back. A collapsed section does not step
+  // out of the way: folding one must not leave the arrows nowhere to go.
+  await page.locator("[data-checkpoint-toggle]").first().click();
+  await page.locator('[data-action="open-photo"][data-generation-id="g0"]').evaluate((button) => button.click());
+  await expect(frame()).toHaveAttribute("data-photo-generation-id", "g0");
+  for (const id of sectionOrder.slice(1)) {
+    await page.keyboard.press("ArrowRight");
+    await expect(frame()).toHaveAttribute("data-photo-generation-id", id);
+  }
+  for (const id of [...sectionOrder].reverse().slice(1)) {
+    await page.keyboard.press("ArrowLeft");
+    await expect(frame()).toHaveAttribute("data-photo-generation-id", id);
+  }
+  await expect(frame()).toHaveAttribute("data-photo-generation-id", "g0");
+});
+
+test("By Sequence selection spans unloaded cards, supports exclusions, and persists layout and scale", async ({ page }) => {
   const data = await fixture(page);
   await page.evaluate(() => { window.originalCard = document.querySelector('[data-gallery-card="generation"]'); window.originalImage = window.originalCard.querySelector("img"); });
-  await page.getByRole("button", { name: "Classic", exact: true }).click();
+  await page.getByRole("button", { name: "By Sequence", exact: true }).click();
   await expect(page.locator(".prompt-group")).toHaveCount(0);
   await expect(page.locator(".classic-gallery-count")).toHaveText("525 generations · 1 folder");
   expect(await page.evaluate(() => window.originalCard.isConnected && window.originalImage.isConnected)).toBe(true);
@@ -197,9 +243,9 @@ test("classic selection spans unloaded cards, supports exclusions, and persists 
   expect(data.operations[0].generation_ids).not.toContain("g0");
   expect(data.operations[0].collection_ids).toEqual(["folder"]);
   expect(data.operations[0].scope).toEqual({ collection_id: null, favorites_only: false, unfavorited_only: false });
-  await page.getByRole("button", { name: "Grouped", exact: true }).click();
+  await page.getByRole("button", { name: "By Prompt", exact: true }).click();
   await expect(selectedCount(page)).toHaveText("525 selected");
-  await page.getByRole("button", { name: "Classic", exact: true }).click();
+  await page.getByRole("button", { name: "By Sequence", exact: true }).click();
   await expect(selectedCount(page)).toHaveText("525 selected");
   await page.getByRole("slider", { name: "Gallery scale" }).fill("35");
   // The view belongs to this browser: the choice lands in browser storage, and the account keeps
@@ -207,22 +253,22 @@ test("classic selection spans unloaded cards, supports exclusions, and persists 
   await expect.poll(() => storedView(page)).toBe(JSON.stringify({ layout: "classic", scale: 35 }));
   await expect(data.saved()).toMatchObject({ settings: { gallery_layout: "grouped" }, gallery_scale: 20 });
   await page.reload();
-  await expect(page.getByRole("button", { name: "Classic", exact: true })).toHaveAttribute("aria-pressed", "true");
+  await expect(page.getByRole("button", { name: "By Sequence", exact: true })).toHaveAttribute("aria-pressed", "true");
   await expect(page.getByRole("slider", { name: "Gallery scale" })).toHaveValue("35");
   await expect(page.locator(".classic-gallery-header")).toBeVisible();
 });
 
 test("the gallery view is this browser's own: it survives collections and reloads, and never travels", async ({ page, browser }) => {
   const data = await fixture(page);
-  await page.getByRole("button", { name: "Classic", exact: true }).click();
+  await page.getByRole("button", { name: "By Sequence", exact: true }).click();
   await page.getByRole("slider", { name: "Gallery scale" }).fill("68");
   // Walking into a collection and back is the case that used to lose both choices.
   await page.evaluate(() => { window.location.hash = "#/c/folder"; });
   await expect(page.locator("#collection-bar")).toContainText("Landscapes");
-  await expect(page.getByRole("button", { name: "Classic", exact: true })).toHaveAttribute("aria-pressed", "true");
+  await expect(page.getByRole("button", { name: "By Sequence", exact: true })).toHaveAttribute("aria-pressed", "true");
   await expect(page.getByRole("slider", { name: "Gallery scale" })).toHaveValue("68");
   await page.reload();
-  await expect(page.getByRole("button", { name: "Classic", exact: true })).toHaveAttribute("aria-pressed", "true");
+  await expect(page.getByRole("button", { name: "By Sequence", exact: true })).toHaveAttribute("aria-pressed", "true");
   await expect(page.getByRole("slider", { name: "Gallery scale" })).toHaveValue("68");
   expect(data.saved()).toMatchObject({ settings: { gallery_layout: "grouped" }, gallery_scale: 20 });
 
@@ -230,13 +276,13 @@ test("the gallery view is this browser's own: it survives collections and reload
   // the account seeds a browser, and a browser's own view never leaves it.
   const second = await (await browser.newContext()).newPage();
   await fixture(second);
-  await expect(second.getByRole("button", { name: "Grouped", exact: true })).toHaveAttribute("aria-pressed", "true");
+  await expect(second.getByRole("button", { name: "By Prompt", exact: true })).toHaveAttribute("aria-pressed", "true");
   await expect(second.getByRole("slider", { name: "Gallery scale" })).toHaveValue("20");
   await expect.poll(() => storedView(second)).toBe(JSON.stringify({ layout: "grouped", scale: 20 }));
-  await second.getByRole("button", { name: "Classic", exact: true }).click();
+  await second.getByRole("button", { name: "By Sequence", exact: true }).click();
   // The first browser is untouched by the second one's choice, in either direction.
   await page.reload();
-  await expect(page.getByRole("button", { name: "Classic", exact: true })).toHaveAttribute("aria-pressed", "true");
+  await expect(page.getByRole("button", { name: "By Sequence", exact: true })).toHaveAttribute("aria-pressed", "true");
   await expect(page.getByRole("slider", { name: "Gallery scale" })).toHaveValue("68");
   await second.close();
 });
@@ -244,7 +290,7 @@ test("the gallery view is this browser's own: it survives collections and reload
 test("new arrivals remain unselected; each filter selects only its matching unloaded items", async ({ page }) => {
   const data = await fixture(page);
   const filter = page.getByRole("button", { name: "Favorites", exact: true });
-  await page.getByRole("button", { name: "Classic", exact: true }).click();
+  await page.getByRole("button", { name: "By Sequence", exact: true }).click();
   await all(page).click();
   await expect(selectedCount(page)).toHaveText("526 selected");
   await data.arrive();
@@ -291,11 +337,11 @@ test("new arrivals remain unselected; each filter selects only its matching unlo
   await expect(page.locator(".classic-gallery-count")).toHaveText("526 generations · 1 folder");
 });
 
-test("classic resumes pagination through a previously skipped collapsed group", async ({ page }) => {
+test("By Sequence resumes pagination through a previously skipped collapsed group", async ({ page }) => {
   const data = await fixture(page);
   await page.locator('[data-group-toggle="g0"]').click();
   await expect.poll(() => data.requests.includes(100)).toBe(true);
-  await page.getByRole("button", { name: "Classic", exact: true }).click();
+  await page.getByRole("button", { name: "By Sequence", exact: true }).click();
   await page.locator("#gallery-sentinel").scrollIntoViewIfNeeded();
   await expect.poll(() => data.requests.includes(24)).toBe(true);
   await expect(page.locator('[data-gallery-card="generation"][data-generation-id="g24"]')).toHaveCount(1);
@@ -305,7 +351,7 @@ test("classic resumes pagination through a previously skipped collapsed group", 
 
 test("failed inventory preserves selection and can be retried", async ({ page }) => {
   const data = await fixture(page, { count: 12 });
-  await page.getByRole("button", { name: "Classic", exact: true }).click();
+  await page.getByRole("button", { name: "By Sequence", exact: true }).click();
   await all(page).click();
   await page.locator('[data-generation-id="g0"] .card-select-button').click();
   await expect(selectedCount(page)).toHaveText("12 selected");
@@ -320,7 +366,7 @@ test("failed inventory preserves selection and can be retried", async ({ page })
 
 test("toolbar and selection actions fit desktop and narrow screens", async ({ page }, testInfo) => {
   await fixture(page, { count: 12, activity: true });
-  await page.getByRole("button", { name: "Classic", exact: true }).click();
+  await page.getByRole("button", { name: "By Sequence", exact: true }).click();
   for (const width of [1440, 1280, 1024, 900, 800, 600, 480, 390, 320]) {
     await page.setViewportSize({ width, height: 900 });
     for (const selecting of [false, true]) {

@@ -39,10 +39,11 @@ export function checkpointRankFilterMarkup(state) {
   return `<div class="checkpoint-rank-filter" role="group" aria-label="Visible model ranks"><div class="rank-filter-segments">${CHECKPOINT_TIER_DEFINITIONS.map(({ id }) => `<button type="button" class="rank-filter-button checkpoint-tier-${id}" data-action="toggle-checkpoint-rank-filter" data-checkpoint-rank="${id}" aria-label="Show rank ${id}" aria-pressed="${!excluded.includes(id)}" title="${excluded.includes(id) ? "Show" : "Hide"} images from rank ${id}${id === "C" ? " (includes unranked models)" : ""}">${id}</button>`).join("")}</div></div>`;
 }
 
-// Each layout answer a different question about the same cards: which prompt made them, what order
-// they arrived in, and which generation source produced them. Only one is pressed at a time, and the
-// choice belongs to this browser alone.
-const GALLERY_LAYOUT_LABELS = { grouped: "Grouped", classic: "Classic", checkpoints: "By checkpoint" };
+// Each layout answer a different question about the same cards: which prompt made them, which
+// generation source produced them, and what order they arrived in. Only one is pressed at a time,
+// and the choice belongs to this browser alone. The stored layout names predate these labels and
+// are not renamed with them, so a browser keeps the layout it chose.
+const GALLERY_LAYOUT_LABELS = { grouped: "By Prompt", classic: "By Sequence", checkpoints: "By Checkpoint" };
 const GALLERY_LAYOUT_HINTS = {
   grouped: "Group repeat generations of the same prompt",
   classic: "List every generation newest first in one grid",

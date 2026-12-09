@@ -22,6 +22,7 @@ import { createAutoGenerationSync } from "./auto-generation-sync.mjs";
 import { automaticPromptUpdate, olderAutomaticProgress } from "./auto-generation-progress.mjs";
 import { bindGalleryGroups } from "./gallery-groups.mjs";
 import { bindGalleryCheckpoints } from "./gallery-checkpoints.mjs";
+import { galleryBrowsingOrder } from "./gallery-order.mjs";
 import { installLoraStackControls, subjectLoraTrigger } from "./lora-stack.mjs";
 import { installLoraManager, loraImagePath } from "./lora-manager.mjs";
 import { createAdminLoraController, reconcileLoraStrengthMemory } from "./admin-loras.mjs";
@@ -6805,8 +6806,8 @@ function loadMore() {
   const requestedLayout = effectiveGalleryLayout(state);
   const originalCursor = galleryNextCursor();
   // Only the prompt-group layout skips history: a collapsed group resumes past its members, while
-  // classic and by-source page straight through the view in acceptance order. A Demo Reel's wall
-  // pages straight through in the reel's own order.
+  // By Sequence and By Checkpoint page straight through the view. A Demo Reel's wall pages straight
+  // through in the reel's own order.
   const cursor = requestedLayout === "grouped" ? galleryGroups?.paginationCursor(originalCursor) || originalCursor : originalCursor;
   const { controller, unlink } = galleryReadController();
   galleryPageController = controller;
@@ -7194,10 +7195,19 @@ function photoViewerNavigation(id) {
 function photoViewerNavigationItems(id) {
   const generations = photoViewerGenerations();
   const anchor = photoViewerGeneration(id);
-  if (!anchor || generations.some((item) => item.id === id)) return generations;
-  const withAnchor = [...generations, anchor];
-  // A Demo Reel's viewer follows the reel's fixed order; every other viewer follows acceptance.
-  return state.reel ? withAnchor : sortGenerationsNewestFirst(withAnchor);
+  const list = !anchor || generations.some((item) => item.id === id) ? generations : [...generations, anchor];
+  // A generation the view's filters hide still has to sit somewhere in the walk, so it joins the
+  // list and is then placed by the layout's own order rather than appended to the end of it.
+  return photoViewerOrder(list);
+}
+
+// The order the full-screen viewer steps through: the order the gallery is painting right now. A
+// Demo Reel's wall keeps the reel's own fixed order and its layout control steps aside, so the
+// reel decides; every other viewer follows the browser's layout choice, and the arrows therefore
+// sequence the way the cards on screen do.
+function photoViewerOrder(list) {
+  if (state.reel) return list;
+  return galleryBrowsingOrder(effectiveGalleryLayout(state), list, { metadata: galleryGroups?.options().metadata });
 }
 
 function photoViewerGenerationDock() {
@@ -7259,7 +7269,8 @@ function syncPhotoViewerPreload() {
   const eligible = document.querySelector("#photo-viewer")?.open && !document.hidden &&
     state.photoViewerPlaybackMode === "hold" && !photoViewerLoading && !photoViewerPaging && !photoViewerLoadError &&
     photoViewerDisplayed?.id === state.photoViewerGenerationId;
-  photoViewerPreloader.update(eligible ? photoViewerPreloadArtifact(photoViewerGenerations(), photoViewerDisplayed.id, photoViewerDirection) : null);
+  // The speculative load targets the same neighbour the arrows will land on, in the layout's order.
+  photoViewerPreloader.update(eligible ? photoViewerPreloadArtifact(photoViewerOrder(photoViewerGenerations()), photoViewerDisplayed.id, photoViewerDirection) : null);
 }
 
 function openPhotoViewer(id) {

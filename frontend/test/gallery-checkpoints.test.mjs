@@ -88,7 +88,7 @@ test("a checkpoint section states the server's count and never borrows prompt co
   assert.match(partial, /26 generations<span class="checkpoint-group-loaded">2 of 26 loaded/);
   assert.ok(partial.includes(`data-checkpoint-toggle="${FIRST}"`));
   assert.ok(partial.includes(`data-checkpoint-select="${FIRST}"`));
-  // Prompt history belongs to the grouped layout: a checkpoint header says which model, not which
+  // Prompt history belongs to the By Prompt layout: a checkpoint header says which model, not which
   // prompt, so nothing here can be mistaken for the diff control.
   assert.doesNotMatch(partial, /Prompt changes|data-group-changes|data-prompt-group=|Select group/);
   const exact = checkpointGroupsMarkup(generations, cardMarkup, { counts: new Map([[FIRST, 2]]) });
@@ -117,7 +117,7 @@ test("a checkpoint label is text, never markup", () => {
   assert.match(markup, /&lt;img src=x/);
 });
 
-test("the by-checkpoint layout keeps folder tiles above its sections and one grid per section", () => {
+test("the By Checkpoint layout keeps folder tiles above its sections and one grid per section", () => {
   const collections = [{ id: "folder", name: "Studies", parent_id: null, generation_count: 3 }];
   const markup = galleryMarkup([card("one", FIRST, "Realism V2.5", "2026-09-02T00:00:00Z")], {
     collections,

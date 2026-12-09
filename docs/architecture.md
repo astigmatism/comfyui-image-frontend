@@ -257,7 +257,7 @@ Active progress, errors, and cancel
 remain visible, and an Info button opens details containing generation duration. Gallery redraws
 preserve hover intent and keyboard focus for the same card.
 
-The gallery's view controls — **Gallery scale** and the **Grouped / Classic / By checkpoint** choice —
+The gallery's view controls — **Gallery scale** and the **By Prompt / By Checkpoint / By Sequence** choice —
 belong to the browser rather than the account. Both live under `cif.gallery-view.v1` in local storage, so the chosen
 size and layout return after a reload or a walk into a collection and back, and a second browser keeps
 its own. The account's `gallery_scale` and `settings.gallery_layout` seed a browser that has never

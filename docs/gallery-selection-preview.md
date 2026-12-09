@@ -22,10 +22,10 @@ these Unsplash samples: [mountain](https://images.unsplash.com/photo-14648227590
 
 ## Try the interaction
 
-Use **Grouped / Classic / By checkpoint** beside Favorites to change the gallery layout. Grouped is the default, and
+Use **By Prompt / By Checkpoint / By Sequence** beside Favorites to change the gallery layout. By Prompt is the default, and
 the choice — like the **Gallery scale** slider next to it — belongs to the browser it was made in: it
 is still there after a reload or a walk into a folder and back, and a second browser keeps its own.
-Classic keeps the existing
+By Sequence keeps the existing
 thumbnail proportions and scale in one continuous grid, with folder tiles above it. Its **All items**
 header counts the entire current view. **Select all** includes unloaded generations and matching
 folder tiles, including collections with more than 500 items. The Favorites button cycles three
@@ -34,10 +34,10 @@ alone (no folder tiles), so **Select all** there resolves to matching images onl
 card without a heart is selected in one gesture and then deleted, moved, copied, or favorited, with
 no risk of touching a favorite stored inside a folder. Individual deselection produces a mixed
 checkbox. Switching layouts
-preserves selection, while new arrivals stay unselected. Classic also resumes any history skipped
+preserves selection, while new arrivals stay unselected. By Sequence also resumes any history skipped
 by collapsed prompt groups. Changing location or either filter clears selection.
 
-**By checkpoint** gathers the generations made by one model into one section, whatever prompt,
+**By Checkpoint** gathers the generations made by one model into one section, whatever prompt,
 workflow, or settings they used. A section is the checkpoint itself, identified by the private
 binding it resolved to when the generation was accepted, so the same model offered by four different
 published workflows stays one section while two models offered by one workflow split in two.
@@ -122,13 +122,13 @@ selected or while a Favorites or rank filter hides folder tiles.
    archive abandoned by a disconnected client is reclaimed on the next startup.
 
 Blue checks and outlines identify selected cards; existing gold favorite indicators remain
-distinct. In Grouped view, **Select loaded** applies to loaded cards, while **Select group** includes
-unloaded members. By checkpoint keeps that shape — **Select loaded** for the cards on screen, and
+distinct. In the By Prompt view, **Select loaded** applies to loaded cards, while **Select group** includes
+unloaded members. By Checkpoint keeps that shape — **Select loaded** for the cards on screen, and
 **Select checkpoint** in each header for that checkpoint's full membership, unloaded members
 included.
-Classic's toolbar and Cmd/Ctrl+A use the full view. The API accepts up to 500
+By Sequence's toolbar and Cmd/Ctrl+A use the full view. The API accepts up to 500
 unscoped explicit IDs per request; oversized groups show a limit message without selecting a partial
-group. Classic sends a fixed list of selected IDs with a collection scope, allowing larger selections
+group. By Sequence sends a fixed list of selected IDs with a collection scope, allowing larger selections
 without including later arrivals; a checkpoint too big for the list does the same with its own
 checkpoint scope. The server validates ownership and current scope before bulk actions.
 Ordinary card controls for
@@ -162,7 +162,7 @@ Prompt grouping has additional coverage in `backend/tests/integration/test_promp
 owner isolation, group selection, compact diffs, collapse, and responsive sizing. The fingerprint
 migration backfills existing generations without putting full prompts in gallery summaries.
 
-Classic layout and whole-view selection are covered by `backend/tests/integration/test_gallery_view.py`,
+The By Sequence layout and whole-view selection are covered by `backend/tests/integration/test_gallery_view.py`,
 `frontend/test/gallery-view.test.mjs`, and `frontend/e2e/gallery-view.spec.mjs`. These include unloaded
 membership, exclusions, bulk operations over 500 cards, scoped downloads, Favorites, ownership,
 saved layout and scale, pagination after collapse, new arrivals, keyboard controls, and toolbar bounds.

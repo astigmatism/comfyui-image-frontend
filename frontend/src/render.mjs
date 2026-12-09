@@ -1664,10 +1664,10 @@ export function galleryMarkup(
   // An `ordered` wall - a Demo Reel's - arrives in the order the reel decides in and keeps it;
   // every other view is re-sorted newest-first.
   const flatCards = () => (ordered ? generations : sortGenerationsNewestFirst(generations)).map(cardMarkup).join("");
-  // Three layouts of one card set: prompt sections, one plain grid, and sections by the generation
-  // source that produced each card. All three keep the same newest-first card order inside them,
-  // except a reel's ordered wall, which keeps the order it is given and heads its sections with
-  // the prompt slots it is made of.
+  // Three layouts of one card set: By Prompt's prompt sections, By Checkpoint's sections by the
+  // model that made each card, and By Sequence's one plain grid. All three keep the same
+  // newest-first card order inside them, except a reel's ordered wall, which keeps the order it is
+  // given and heads its sections with the prompt slots it is made of.
   const cards = classic ? (ordered && promptGroups ? promptGroupsMarkup(generations, cardMarkup, { ...promptGroups, ordered })
     : `<div class="classic-gallery-grid">${flatCards()}</div>`)
     : checkpointGroups ? checkpointGroupsMarkup(generations, cardMarkup, checkpointGroups)

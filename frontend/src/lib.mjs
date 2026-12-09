@@ -617,12 +617,13 @@ export function scaleToLayout(value) {
 // second browser and a second account on this browser each keep the size and layout chosen there.
 export const GALLERY_VIEW_STORAGE_KEY = "cif.gallery-view.v1";
 export const DEFAULT_GALLERY_SCALE = 45;
-// The three gallery layouts, in the order the toolbar offers them: sections by prompt, one plain
-// grid, and sections by the checkpoint that produced each card.
-export const GALLERY_LAYOUTS = ["grouped", "classic", "checkpoints"];
-// The third layout grouped by published source before it grouped by checkpoint. A browser that chose
-// it still holds that name in storage and a tab may still send it, and it means the same slot, so
-// the name upgrades instead of being read as a browser that never chose.
+// The three gallery layouts, in the order the toolbar offers them: sections by prompt, sections by
+// the checkpoint that produced each card, and one plain sequence. The stored names predate the
+// labels these three wear and stay as they are, so a browser's chosen layout survives the rename.
+export const GALLERY_LAYOUTS = ["grouped", "checkpoints", "classic"];
+// The checkpoint layout grouped by published source before it grouped by checkpoint. A browser
+// that chose it still holds that name in storage and a tab may still send it, and it means the
+// same slot, so the name upgrades in place of being read as a browser that never chose.
 const RETIRED_GALLERY_LAYOUTS = { sources: "checkpoints" };
 
 function upgradeGalleryLayout(value) {
