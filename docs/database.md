@@ -45,6 +45,12 @@ parent's numbering from a complete permutation. The existing `ix_collections_own
 already covers the sibling lookup, so no index is added. Its downgrade drops the column and loses
 only the chosen order.
 
+Migration `b6d2f8a4c917_collection_for_review.py` adds non-null `collections.for_review`, the
+owner's review bookmark: a folder set aside for a later favorites pass. It is per folder and never
+propagates to descendants; every existing collection starts unmarked, so no row is rewritten. The
+flag rides `PATCH /api/collections/{id}` like the other per-folder settings, and its downgrade
+drops the column and loses only the bookmarks.
+
 Migration `2f8d6a1c4b90_add_checkpoint_tiers.py` introduced workflow-local checkpoint tiers.
 Migration `c73e2a9140bd_shared_checkpoint_ranks.py` replaces their contents with account-wide
 A/B/C/D/F rank arrays. It resets the old preference to `{}` once (all checkpoints default to C)
@@ -117,7 +123,7 @@ LoRA library are unchanged. The downgrade re-creates the empty table, index, and
 | `lora_library_images` | One shared thumbnail path and revision per LoRA identity, used by every workflow |
 | `lora_images` | Legacy workflow-scoped LoRA thumbnail rows, retained read-only since the shared library |
 | `lora_operation_targets` | Publications changed by a library-wide LoRA operation |
-| `collections` | Owner-scoped, self-referencing gallery collection tree (maximum depth 25) carrying the owner's sibling order |
+| `collections` | Owner-scoped, self-referencing gallery collection tree (maximum depth 25) carrying the owner's sibling order and per-folder review bookmark |
 | `generations` | Immutable accepted request/source/graph plus lifecycle and complete results |
 | `favorites` | Owner bookmark linking one owned generation |
 | `collection_favorites` | Owner bookmark linking one owned collection; unique owner/collection pair |

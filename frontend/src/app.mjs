@@ -59,6 +59,7 @@ import {
   galleryGenerationMatches,
   galleryViewParameters,
   nextFavoritesMode,
+  reviewFilterPresentation,
 } from "./gallery-view.mjs";
 import {
   CHECKPOINT_TIER_DEFINITIONS,
@@ -305,6 +306,9 @@ const state = {
   nextCursor: null,
   loadingMore: false,
   favoritesMode: "all",
+  // The review list is a view state like the Favorites filter: the mark itself lives on the
+  // server with the collection, but which view is on screen belongs to this browser alone.
+  reviewFilter: false,
   excludedCheckpointRanks: [],
   photoViewerDetachedGeneration: null,
   galleryScale: DEFAULT_GALLERY_SCALE,
@@ -817,6 +821,16 @@ async function refreshAfterGalleryOperation({ operation, plan, result, destinati
     updatePhotoViewerFavoriteControl();
     return;
   }
+  if (operation === "review") {
+    // The bulk action walked the selection's folders one PATCH at a time; the marks are
+    // already on the server, so the stored copies catch up and the gallery repaints.
+    const ids = new Set(plan.review.collection_ids);
+    const forReview = Boolean(plan.review.for_review);
+    state.collections = state.collections.map((item) => ids.has(item.id) ? { ...item, for_review: forReview } : item);
+    syncReviewFilterControl();
+    renderGallery();
+    return;
+  }
   if (operation === "move") {
     const ids = new Set(result.generation_ids);
     for (const id of ids) generationRefreshGate.invalidate(id);
@@ -960,6 +974,8 @@ async function handleClick(event) {
     else if (action === "toggle-favorite") await toggleFavorite(target.dataset.generationId, target);
     else if (action === "toggle-collection-favorite") await toggleCollectionFavorite(target.dataset.collectionId, target);
     else if (action === "toggle-favorites-filter") toggleFavoritesFilter();
+    else if (action === "toggle-review-filter") toggleReviewFilter();
+    else if (action === "toggle-collection-review") await toggleCollectionReview(target.dataset.collectionId, target);
     else if (action === "toggle-checkpoint-rank-filter") toggleCheckpointRankFilter(target.dataset.checkpointRank);
     else if (action === "show-all-checkpoint-ranks") {
       state.excludedCheckpointRanks = [];
@@ -3111,6 +3127,7 @@ async function enterApplication() {
   restoreStoredGalleryView();
   state.reelSort = normalizeReelIndexSort(readStoredItem(REEL_INDEX_SORT_STORAGE_KEY));
   state.favoritesMode = "all";
+  state.reviewFilter = false;
   state.excludedCheckpointRanks = [];
   state.galleryStatus = "loading";
   state.galleryMessage = null;
@@ -3537,6 +3554,9 @@ function deriveReelView() {
   syncReelStatusStrip();
   // The layout control belongs to the personal gallery, so a reel takes it away on the spot too.
   syncGalleryLayoutControlVisibility();
+  // The review filter belongs to the personal gallery as well: a reel takes its button away
+  // with the rest of the personal view.
+  syncReviewFilterControl();
   return changed;
 }
 
@@ -3563,6 +3583,10 @@ function generationBelongsToView(generation) {
 function openCollectionRoute(collectionId) {
   const nextHash = collectionRouteHash(collectionId);
   if (state.reelsIndex) state.reelsIndex = false;
+  // Opening a folder is arriving somewhere, and the review list exists to say which folders
+  // still wait: walking into one ends the list. The navigation that follows repaints the
+  // collection bar and the gallery, which resyncs the filter button.
+  if (state.reviewFilter) state.reviewFilter = false;
   if (window.location.hash === nextHash) {
     void navigateCollectionView(collectionId);
     return;
@@ -3841,8 +3865,10 @@ function renderCollectionBarHost() {
     reelsIndex: state.reelsIndex,
     reel: state.reel,
     homeRoute: state.personalRoute,
+    reviewFilter: Boolean(state.reviewFilter),
   });
   syncFavoritesFilterControl();
+  syncReviewFilterControl();
 }
 
 // One button cycles three states. The accessible name stays "Favorites" so the
@@ -6470,6 +6496,10 @@ function renderGallery() {
   // choice.
   const ordered = Boolean(state.reel);
   if (!ordered) state.generations = sortGenerationsNewestFirst(state.generations);
+  // The review list is a folder view of its own: the owner's marked folders, flat, from
+  // wherever the viewer stands. It replaces the cards rather than filtering them, and it is
+  // a personal view, so a reel on screen never carries it.
+  const reviewMode = Boolean(state.reviewFilter) && !state.reel && !state.reelsIndex;
   const layout = effectiveGalleryLayout(state);
   const promptGroupSections = layout === "grouped" || ordered;
   gallery.classList.toggle("has-prompt-groups", promptGroupSections);
@@ -6481,12 +6511,21 @@ function renderGallery() {
   const focusedIndex = focusedCard ? [...gallery.querySelectorAll("[data-gallery-card]")].indexOf(focusedCard) : -1;
   galleryHover.preserveDuring(() => {
     const mode = favoritesMode(state);
-    reconcileGallery(gallery, galleryMarkup(visibleGenerations(), {
+    reconcileGallery(gallery, galleryMarkup(reviewMode ? [] : visibleGenerations(), {
       status: state.galleryStatus,
       message: state.galleryMessage,
       // A filtered view is generation cards only: a folder tile would offer a
-      // subtree whose contents ignore the filter.
-      collections: galleryFilterActive(state) || state.reel ? [] : state.collections,
+      // subtree whose contents ignore the filter. The review list is the
+      // exception: marked folders only, from anywhere in the tree.
+      collections: state.reel
+        ? []
+        : reviewMode
+          ? state.collections.filter((item) => item?.for_review)
+          : galleryFilterActive(state)
+            ? []
+            : state.collections,
+      flatCollections: reviewMode,
+      reviewMode,
       currentCollectionId: state.currentCollectionId,
       favoritesMode: mode,
       excludedCheckpointRanks: excludedCheckpointRanks(state),
@@ -6521,7 +6560,8 @@ function renderGallery() {
   if (layout === "checkpoints") galleryCheckpoints?.afterRender();
   gallerySelection?.sync();
   const sentinel = document.querySelector("#gallery-sentinel");
-  if (sentinel) sentinel.hidden = !galleryNextCursor();
+  // The review list is drawn whole from state, so there is nothing left to page in behind it.
+  if (sentinel) sentinel.hidden = !galleryNextCursor() || reviewMode;
 }
 
 function openCollectionDialog(mode, invokingControl, collectionId) {
@@ -7108,10 +7148,72 @@ async function toggleCollectionFavorite(id, button) {
   }
 }
 
+// The review mark is the one collection edit that answers with the whole collection, so the
+// server's copy replaces the stored one; `remaining_count` stays the client's own merge, which
+// the activity read owns. Inside the review list an unmark empties a tile out of the list, so
+// the list is redrawn; anywhere else the tile itself is reconciled in place, badge and all.
+async function toggleCollectionReview(id, button) {
+  const collection = state.collections.find((item) => item.id === id);
+  if (!collection) return;
+  const wasMarked = Boolean(collection.for_review);
+  const restoreFocus = favoriteToggleFocus(button);
+  button.disabled = true;
+  try {
+    const updated = await api(`/api/collections/${encodeURIComponent(id)}`, {
+      method: "PATCH",
+      body: JSON.stringify({ for_review: !wasMarked }),
+    });
+    state.collections = state.collections.map((item) => item.id === id ? { ...item, ...updated } : item);
+    syncReviewFilterControl();
+    if (state.reviewFilter) renderGallery();
+    else {
+      const tile = document.querySelector(`#gallery .collection-tile[data-collection-id="${CSS.escape(id)}"]`);
+      if (tile) galleryHover.preserveDuring(() => reconcileGalleryCard(tile, collectionTileMarkup(updated)));
+      else renderGallery();
+    }
+    gallerySelection?.sync();
+    toast(!wasMarked ? "Marked for review." : "Unmarked for review.", "success");
+  } catch (error) {
+    toast(error.message || "The review mark could not be saved.", "error");
+  } finally {
+    if (button.isConnected) button.disabled = false;
+    restoreFocus();
+  }
+}
+
 function toggleFavoritesFilter() {
   state.favoritesMode = nextFavoritesMode(favoritesMode(state));
   syncFavoritesFilterControl();
   void reloadGalleryFilters();
+}
+
+// The review filter is a two-state toggle over the folder grid: the ordinary gallery, or the
+// owner's marked folders as one flat list. The list is drawn from the collections the app
+// already holds, so toggling it reads no gallery page, and turning it back off needs no
+// refetch: the cards it replaced are still in state.
+function toggleReviewFilter() {
+  state.reviewFilter = !state.reviewFilter;
+  renderCollectionBarHost();
+  renderGallery();
+}
+
+// The accessible name stays "For review" so the control keeps one identity across its two
+// states; aria-pressed carries the states, while the title and label say which way the view
+// is filtered and how many folders are waiting. The button is a personal-gallery control, so
+// a Demo Reel takes it away on the spot.
+function syncReviewFilterControl() {
+  const button = document.querySelector('[data-action="toggle-review-filter"]');
+  if (!button) return;
+  const presentation = reviewFilterPresentation(Boolean(state.reviewFilter), reviewPendingCount());
+  button.hidden = Boolean(state.reel || state.reelsIndex);
+  button.setAttribute("aria-pressed", presentation.pressed);
+  button.setAttribute("title", presentation.title);
+  const label = button.querySelector(".review-filter-label");
+  if (label && label.textContent !== presentation.label) label.textContent = presentation.label;
+}
+
+function reviewPendingCount() {
+  return state.collections.filter((item) => item?.for_review).length;
 }
 
 function syncRankFilterControls() {

@@ -434,7 +434,7 @@ them. They resolve only to current validated publications and do not restore leg
 |---|---|---|
 | `GET` | `/api/collections` | Flat owner collection list with direct counts and up to four direct image previews |
 | `POST` | `/api/collections` | Create a named top-level or child collection |
-| `PATCH` | `/api/collections/{id}` | Rename and/or move a collection |
+| `PATCH` | `/api/collections/{id}` | Rename, move, toggle previews, and/or mark a collection as for review |
 | `PUT` | `/api/collections/order` | Rewrite the order of one parent's direct children from a complete permutation |
 | `DELETE` | `/api/collections/{id}` | Recursively delete a collection subtree and its generations; `202` while active deletion reconciles |
 | `POST` | `/api/generations/{id}/move` | Move an owned generation to a collection or to unfiled root |

@@ -497,6 +497,9 @@ class Collection(Base):
     )
     name: Mapped[str] = mapped_column(String(120), nullable=False)
     previews_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    # Owner-chosen review bookmark: the folder waits for a favorites pass later. It is
+    # independent per folder, never propagates to descendants, and clears by owner choice.
+    for_review: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     # Owner-chosen order among siblings sharing one parent. Newly created, moved, and
     # copied folders append after the existing siblings.
     position: Mapped[int] = mapped_column(Integer, nullable=False, default=0)

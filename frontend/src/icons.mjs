@@ -25,6 +25,10 @@ export const icons = {
   // "Send to ComfyUI" mirrors the download glyph: a copy going up into the image
   // service's input folder rather than a file coming down into the browser.
   push: '<path d="M12 21V9m-4 4 4-4 4 4M4 8V3h16v5" />',
+  // The review eye: a folder — or the gallery view — that is waiting to be looked
+  // through again. The tile badge, the tile's review action, the bulk toolbar tool,
+  // and the topbar filter all draw this one glyph.
+  review: '<path d="M2 12Q7 5 12 5t10 7Q17 19 12 19T2 12Z" /><circle cx="12" cy="12" r="3" />',
 };
 
 export function icon(name) {

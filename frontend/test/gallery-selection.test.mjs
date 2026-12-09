@@ -27,6 +27,21 @@ test("mixed favorite selection processes a folder and its descendants once", () 
   assert.equal(plan.downloadable, true);
 });
 
+test("the bulk review tool names every chosen folder and points the way the selection needs", () => {
+  const plan = selectionPlan(new Set(["collection:parent", "collection:child", "generation:inside"]), {
+    collections, generations,
+  });
+  // Review marks never travel with a subtree, so both chosen folders are named even when
+  // one contains the other; image cards never join the mark.
+  assert.deepEqual(plan.review.collection_ids, ["parent", "child"]);
+  assert.equal(plan.review.count, 2);
+  assert.equal(plan.review.allMarked, false);
+
+  const marked = collections.map((item) => ({ ...item, for_review: true }));
+  assert.equal(selectionPlan(new Set(["collection:parent"]), { collections: marked, generations }).review.allMarked, true);
+  assert.equal(selectionPlan(new Set(["generation:inside"]), { collections: marked, generations }).review.count, 0);
+});
+
 test("already-favorited selections disable the bulk favorite tool and downloads need content", () => {
   const state = { collections, generations: [{ ...generations[0], is_favorite: true, image_count: 0 }] };
   const plan = selectionPlan(new Set(["generation:inside"]), state);

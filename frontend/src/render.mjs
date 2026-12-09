@@ -2,7 +2,7 @@ import { promptRuntimeError } from "./prompt-routing.mjs";
 import { icon } from "./icons.mjs";
 import { promptGroupsMarkup } from "./gallery-groups.mjs";
 import { checkpointGroupsMarkup } from "./gallery-checkpoints.mjs";
-import { checkpointRankFilterMarkup, classicGalleryHeaderMarkup, favoritesFilterPresentation, favoritesMode, galleryLayoutMarkup, RANK_FILTER_CONTROLS_VISIBLE } from "./gallery-view.mjs";
+import { checkpointRankFilterMarkup, classicGalleryHeaderMarkup, favoritesFilterPresentation, favoritesMode, galleryLayoutMarkup, reviewFilterPresentation, RANK_FILTER_CONTROLS_VISIBLE } from "./gallery-view.mjs";
 import { loraStackMarkup } from "./lora-stack.mjs";
 import { checkIsActive, expectationCheckBusy, expectationPanelPresentation, expectationPipeline, expectationStatusMarkup, expectationsMarkup } from "./expectation-check.mjs";
 import {
@@ -94,6 +94,7 @@ export function shellMarkup(state) {
   const admin = state.session.user.role === "admin";
   const mode = favoritesMode(state);
   const presentation = favoritesFilterPresentation(mode);
+  const reviewPresentation = reviewFilterPresentation(Boolean(state.reviewFilter), state.collections.filter((item) => item?.for_review).length);
   return `
     <div class="app-shell ${state.panelOpen ? "panel-open" : ""}">
       <header class="topbar">
@@ -112,6 +113,7 @@ export function shellMarkup(state) {
           <div class="topbar-spacer"></div>
           <div class="gallery-filter-controls" role="group" aria-label="Gallery filters">
           <button type="button" class="button low favorites-launch-button" data-action="toggle-favorites-filter" aria-label="Favorites" title="${presentation.title}" aria-pressed="${presentation.pressed}" data-favorites-mode="${mode}"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 21s-7.2-4.4-9.5-8.7C.7 8.8 2.2 4.5 6.1 3.4c2.2-.6 4.5.2 5.9 2 1.4-1.8 3.7-2.6 5.9-2 3.9 1.1 5.4 5.4 3.6 8.9C19.2 16.6 12 21 12 21Z" /><path class="favorites-slash-backing" d="M4.5 20.5 20 4.2" /><path class="favorites-slash" d="M4.5 20.5 20 4.2" /></svg><span class="favorites-launch-label">${presentation.label}</span></button>
+          <button type="button" class="button low review-filter-button" data-action="toggle-review-filter" aria-label="For review" title="${reviewPresentation.title}" aria-pressed="${reviewPresentation.pressed}"${state.reel || state.reelsIndex ? " hidden" : ""}>${icon("review")}<span class="review-filter-label">${reviewPresentation.label}</span></button>
           ${RANK_FILTER_CONTROLS_VISIBLE ? checkpointRankFilterMarkup(state) : ""}
           </div>
           ${galleryLayoutMarkup(state.galleryLayout)}
@@ -1649,14 +1651,21 @@ export function galleryMarkup(
     actionsMarkup = cardActionsMarkup,
     checkpointCaption = "reveal",
     emptyMarkup = null,
+    flatCollections = false,
+    reviewMode = false,
   } = {},
 ) {
   // A Demo Reel is an ordinary collection wearing the gallery's own cards. What the reel adds is the
   // action row those cards carry and a caption strip that names each picture's checkpoint without a
   // hover, because inside a prompt slot the checkpoints are the only difference between neighbors.
   const cardMarkup = (generation) => galleryCardMarkup(generation, { hideThumbnail: hideThumbnails, checkpointTiers, actionsMarkup, checkpointCaption });
-  const tiles = collections
-    .filter((collection) => (collection.parent_id ?? null) === currentCollectionId)
+  // The review list arrives as the owner's marked folders from anywhere in the tree, so it skips
+  // the parent match the ordinary folder grid applies; every other view shows one folder's
+  // direct children and nothing else.
+  const tiles = (flatCollections
+    ? collections
+    : collections.filter((collection) => (collection.parent_id ?? null) === currentCollectionId)
+  )
     .map((collection) => collectionTileMarkup(collection))
     .join("");
   const classic = galleryLayout === "classic";
@@ -1682,6 +1691,9 @@ export function galleryMarkup(
     // A view that says what its own emptiness means - a reel that is off, or merely waiting for
     // an idle period - says it instead of the folder's "move cards in".
     if (emptyMarkup) return `${tileGrid}${emptyMarkup}`;
+    if (reviewMode) {
+      return `${tileGrid}<section class="empty-gallery"><h2>No collections marked for review</h2><p>Mark a collection for review from its folder actions, then come back here to work through it.</p></section>`;
+    }
     if (excludedCheckpointRanks.length === CHECKPOINT_TIER_DEFINITIONS.length) {
       return `${tileGrid}<section class="empty-gallery"><h2>All model ranks are hidden</h2><p>Turn on a rank above to show its images.</p><button type="button" class="button secondary" data-action="show-all-checkpoint-ranks">Show all ranks</button></section>`;
     }
@@ -1773,6 +1785,8 @@ export function collectionTileMarkup(collection) {
   const count = Math.max(0, Number(collection?.generation_count) || 0);
   const name = String(collection?.name || "");
   const previewsOn = collection?.previews_enabled !== false;
+  const forReview = Boolean(collection?.for_review);
+  const reviewLabel = `${forReview ? "Unmark" : "Mark"} collection ${name} for review`;
   const showGrid = Boolean(previewsOn && previews.length);
   const preview = showGrid
     ? `<div class="collection-preview-grid">${Array.from({ length: 4 }, (_, index) => {
@@ -1783,7 +1797,14 @@ export function collectionTileMarkup(collection) {
       }).join("")}</div>`
     : `<div class="collection-folder-glyph">${FOLDER_ICON}</div>`;
   const id = escapeHtml(collection?.id || "");
-  return `<div class="collection-tile${collection.is_favorite ? " is-favorited" : ""}" data-gallery-card="collection" data-collection-id="${id}">
+  // The review badge sits above the preview and the hover scrim, so a marked folder reads
+  // as marked at a glance — with the review filter on or off. The favorite ring is kept
+  // for favorites alone; the two marks never share a visual.
+  const reviewBadge = forReview
+    ? `<span class="collection-review-badge" title="Marked for review">${icon("review")}</span>`
+    : "";
+  return `<div class="collection-tile${collection.is_favorite ? " is-favorited" : ""}${forReview ? " is-for-review" : ""}" data-gallery-card="collection" data-collection-id="${id}">
+    ${reviewBadge}
     <button type="button" class="collection-tile-open" data-action="open-collection" data-collection-id="${id}" aria-label="Open collection ${escapeHtml(name)}, ${count} ${count === 1 ? "generation" : "generations"}" aria-keyshortcuts="Alt+ArrowLeft Alt+ArrowRight">
       <span class="collection-tile-preview">${preview}</span>
       <span class="collection-caption" data-collection-drag-handle data-collection-id="${id}" draggable="true" title="${COLLECTION_REORDER_HINT}"><span class="collection-name" title="${escapeHtml(name)}">${escapeHtml(name)}</span>${collectionCountMarkup(collection)}</span>
@@ -1795,6 +1816,7 @@ export function collectionTileMarkup(collection) {
           <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="4.5" y="4.5" width="15" height="15" rx="3" /><path d="M10.5 16V8h1.7a2.3 2.3 0 0 1 0 4.6h-1.7" /></svg>
         </button>
         ${favoriteButtonMarkup(collection, "", "collection")}
+        <button type="button" class="collection-review-button" data-action="toggle-collection-review" data-collection-id="${id}" aria-label="${escapeHtml(reviewLabel)}" aria-pressed="${forReview}" title="${escapeHtml(reviewLabel)}">${icon("review")}</button>
         <button type="button" class="rename-collection-button" data-action="rename-collection" data-collection-id="${id}" aria-label="Rename collection ${escapeHtml(name)}" title="Rename collection">
           <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z" /><path d="m15 5 4 4" /></svg>
         </button>
@@ -1810,7 +1832,7 @@ export function collectionTileMarkup(collection) {
 export function renderCollectionBar(
   collections,
   currentCollectionId,
-  { collectionsStatus = "ready", reelsIndex = false, reel = null, homeRoute = null } = {},
+  { collectionsStatus = "ready", reelsIndex = false, reel = null, homeRoute = null, reviewFilter = false } = {},
 ) {
   // Home is the personal view the viewer came from. A Demo Reel is another account's collection,
   // so the folders it sits in belong to nobody looking at it, and the trail has to start from
@@ -1822,14 +1844,22 @@ export function renderCollectionBar(
       ? '<a href="#/" data-action="open-collection" data-collection-id="">Home</a>'
       : '<span aria-current="location">Home</span>';
   const ancestors = reel || reelsIndex ? [] : collectionAncestors(collections, currentCollectionId);
-  const crumbs = [
-    homeCrumb,
-    ...ancestors.map((collection, index) =>
-      index === ancestors.length - 1
-        ? `<span aria-current="location">${escapeHtml(collection.name)}</span>`
-        : `<a href="#/c/${encodeURIComponent(collection.id)}" data-action="open-collection" data-collection-id="${escapeHtml(collection.id)}">${escapeHtml(collection.name)}</a>`,
-    ),
-  ];
+  // The review list is a view in its own right: while it is on screen the gallery shows the
+  // owner's marked folders wherever they sit in the tree, so the trail says so rather than
+  // naming the folder the viewer happened to be in when they turned the list on.
+  const crumbs = reviewFilter && !reel && !reelsIndex
+    ? [
+        '<a href="#/" data-action="open-collection" data-collection-id="">Home</a>',
+        '<span aria-current="location">For review</span>',
+      ]
+    : [
+        homeCrumb,
+        ...ancestors.map((collection, index) =>
+          index === ancestors.length - 1
+            ? `<span aria-current="location">${escapeHtml(collection.name)}</span>`
+            : `<a href="#/c/${encodeURIComponent(collection.id)}" data-action="open-collection" data-collection-id="${escapeHtml(collection.id)}">${escapeHtml(collection.name)}</a>`,
+        ),
+      ];
   if (reelsIndex) crumbs.push('<span aria-current="location">Demo Reels</span>');
   else if (reel) crumbs.push(
     '<a href="#/reels" data-action="open-reels">Demo Reels</a>',

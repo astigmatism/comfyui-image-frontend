@@ -164,6 +164,76 @@ def test_collection_previews_toggle_persists_independently_per_collection(
         )
 
 
+def test_collection_for_review_flag_toggles_by_owner_choice_and_stays_local(
+    settings_factory, fake_state
+) -> None:
+    del fake_state
+    with TestClient(create_app(settings_factory(enable_background_worker=False))) as client:
+        provision_user(client, username="collections.for_review")
+        marked = _create_collection(client, "Review marked")
+        other = _create_collection(client, "Review unmarked")
+        assert marked["for_review"] is False
+        assert other["for_review"] is False
+
+        turned_on = client.patch(
+            f"/api/collections/{marked['id']}",
+            headers={"X-CSRF-Token": csrf(client)},
+            json={"for_review": True},
+        )
+        assert turned_on.status_code == 200
+        assert turned_on.json()["for_review"] is True
+        listed = {item["id"]: item for item in client.get("/api/collections").json()}
+        assert listed[marked["id"]]["for_review"] is True
+        assert listed[other["id"]]["for_review"] is False
+
+        # A child born inside a marked folder starts unmarked: the bookmark never
+        # propagates, and a rename keeps the mark.
+        child = _create_collection(client, "Review child", str(marked["id"]))
+        assert child["for_review"] is False
+        renamed = client.patch(
+            f"/api/collections/{marked['id']}",
+            headers={"X-CSRF-Token": csrf(client)},
+            json={"name": "Review marked renamed"},
+        )
+        assert renamed.status_code == 200
+        assert renamed.json()["for_review"] is True
+        listed = {item["id"]: item for item in client.get("/api/collections").json()}
+        assert listed[child["id"]]["for_review"] is False
+        assert (
+            client.patch(
+                f"/api/collections/{marked['id']}",
+                headers={"X-CSRF-Token": csrf(client)},
+                json={},
+            ).status_code
+            == 422
+        )
+
+        turned_off = client.patch(
+            f"/api/collections/{marked['id']}",
+            headers={"X-CSRF-Token": csrf(client)},
+            json={"for_review": False},
+        )
+        assert turned_off.status_code == 200
+        assert turned_off.json()["for_review"] is False
+
+        # The toggle is CSRF-guarded like every other collection edit, and another
+        # owner's folder stays a 404.
+        assert (
+            client.patch(f"/api/collections/{marked['id']}", json={"for_review": True}).status_code
+            == 403
+        )
+        client.cookies.clear()
+        login(client, "admin", ADMIN_PASSWORD)
+        assert (
+            client.patch(
+                f"/api/collections/{marked['id']}",
+                headers={"X-CSRF-Token": csrf(client)},
+                json={"for_review": True},
+            ).status_code
+            == 404
+        )
+
+
 def test_folder_order_is_owner_chosen_csrf_guarded_and_survives_other_edits(
     settings_factory, fake_state
 ) -> None:

@@ -215,6 +215,43 @@ code {
   display: none;
 }
 
+/* The review filter is the Favorites control's sibling: same shape, same tri-state
+   plumbing reduced to two states, and an accent-blue eye rather than a heart, because
+   "waiting for a favorites pass" is not the same promise as "is a favorite". */
+.review-filter-button {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.review-filter-button > svg {
+  width: 18px;
+  height: 18px;
+  color: var(--accent-hover);
+}
+
+.review-filter-button > svg path,
+.review-filter-button > svg circle {
+  fill: transparent;
+  stroke: currentColor;
+  stroke-linejoin: round;
+  stroke-width: 1.8;
+}
+
+.review-filter-button[aria-pressed="true"] {
+  border-color: var(--accent);
+  color: var(--accent-hover);
+  background: var(--surface-2);
+}
+
+.review-filter-button[aria-pressed="true"] > svg {
+  color: inherit;
+}
+
+.review-filter-button[hidden] {
+  display: none;
+}
+
 .new-collection-launch-button {
   display: flex;
   align-items: center;
@@ -1610,6 +1647,7 @@ code {
 .rename-collection-button,
 .delete-collection-button,
 .collection-previews-button,
+.collection-review-button,
 .card-select-button {
   display: grid;
   place-items: center;
@@ -1638,7 +1676,8 @@ code {
 .reel-action-button svg,
 .rename-collection-button svg,
 .delete-collection-button svg,
-.collection-previews-button svg {
+.collection-previews-button svg,
+.collection-review-button svg {
   width: 18px;
   height: 18px;
   overflow: visible;
@@ -1788,6 +1827,63 @@ code {
 
 .collection-previews-button[aria-checked="true"] rect {
   fill: rgb(91 156 245 / 22%);
+}
+
+/* The review mark's own button and badge. The eye glyph is stroked like the other
+   collection actions, and the pressed state borrows the previews toggle's accent: a
+   marked folder is an active setting of the folder, not a favorite and not a preview. */
+.collection-review-button path,
+.collection-review-button circle {
+  fill: transparent;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.collection-review-button:hover:not(:disabled) {
+  border-color: #45698f;
+  background: #17263a;
+  color: #d9eaff;
+}
+
+.collection-review-button[aria-pressed="true"] {
+  border-color: var(--accent-hover);
+  background: rgb(91 156 245 / 14%);
+  color: var(--accent-hover);
+}
+
+/* The badge sits above the preview and the hover scrim, so a marked folder reads as
+   marked at a glance — with the review filter on or off. The gold ring stays the
+   favorite's; the two marks never share a visual. */
+.collection-review-badge {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  z-index: 3;
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  border: 1px solid var(--accent);
+  border-radius: 999px;
+  background: rgb(9 14 21 / 72%);
+  color: var(--accent-hover);
+  pointer-events: none;
+}
+
+.collection-review-badge svg {
+  width: 15px;
+  height: 15px;
+}
+
+.collection-review-badge path,
+.collection-review-badge circle {
+  fill: transparent;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
 }
 
 .button,
@@ -5114,6 +5210,7 @@ tr:last-child td {
 @media (min-width: 801px) and (max-width: 1200px) {
   .scale-control > span,
   .favorites-launch-label,
+  .review-filter-label,
   .new-collection-label {
     display: none;
   }
@@ -5367,6 +5464,16 @@ tr:last-child td {
   }
 
   .favorites-launch-label {
+    display: none;
+  }
+
+  .review-filter-button {
+    width: 32px;
+    padding: 0;
+    justify-content: center;
+  }
+
+  .review-filter-label {
     display: none;
   }
 

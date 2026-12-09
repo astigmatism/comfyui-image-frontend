@@ -19,6 +19,7 @@ Install the included [`comfyui_extension/cif_artifact_cleanup`](comfyui_extensio
 - Image and folder multiselect with shared Move / Copy and Delete actions, recursive folder operations, and independent image copies. Try the [local gallery preview](docs/gallery-selection-preview.md).
 - Checked cards, folders included, can be copied into the `input` folder of the ComfyUI service that generated them — the action sits with the other selection tools — so an image-to-video workflow's file-upload input offers them without a local file picker. The server picks the service (never the CPU prompt/dataset service) and reports the names ComfyUI actually wrote; the full-screen viewer carries the same action for one image.
 - Folder tiles rearrange by dragging their caption strip, or with Alt and the arrow keys on a focused tile. The order is per-user server state kept separately for each parent folder, so it survives reload, sign-out, and other browsers.
+- Collections can be marked **for review** — a per-folder bookmark that survives reload, sign-out, and other browsers — and a top-bar review filter beside Favorites restricts the gallery to a flattened list of exactly those folders, so the unfinished favorites passes are where you left them. Marked tiles wear a badge, the filter button reports the pending count, and bulk-selected folders mark or unmark together.
 - Deterministic fake services, backend/frontend/browser tests, production image, Compose example, validation scripts, and maintained API/architecture/schema documentation.
 
 ## Architecture at a glance

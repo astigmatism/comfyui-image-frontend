@@ -819,6 +819,7 @@ class CollectionUpdate(APIModel):
     name: str | None = Field(default=None, min_length=1, max_length=100)
     parent_id: str | None = None
     previews_enabled: bool | None = None
+    for_review: bool | None = None
 
     @field_validator("name")
     @classmethod
@@ -838,6 +839,7 @@ class CollectionUpdate(APIModel):
             self.name is None
             and "parent_id" not in self.model_fields_set
             and self.previews_enabled is None
+            and self.for_review is None
         ):
             raise ValueError("at least one collection field is required")
         return self
@@ -869,6 +871,7 @@ class Collection(APIModel):
     updated_at: datetime
     generation_count: int
     previews_enabled: bool = True
+    for_review: bool = False
     position: int = 0
     is_favorite: bool = False
     previews: list[CollectionPreview] = Field(default_factory=list)

@@ -11,6 +11,7 @@ import {
   galleryViewKeys,
   galleryViewScope,
   nextFavoritesMode,
+  reviewFilterPresentation,
 } from "../src/gallery-view.mjs";
 
 test("classic removes prompt boundaries while retaining card order, folders and image proportions", () => {
@@ -92,4 +93,17 @@ test("the favorites control cycles all, favorites, unfavorited and filters each 
   assert.deepEqual(favoritesFilterPresentation("all"), { pressed: "false", title: "Show only favorites", label: "Favorites" });
   assert.deepEqual(favoritesFilterPresentation("favorites"), { pressed: "true", title: "Showing only favorites", label: "Favorites" });
   assert.deepEqual(favoritesFilterPresentation("unfavorited"), { pressed: "mixed", title: "Showing only unfavorited items", label: "Unfavorited" });
+});
+
+test("the review filter reports one identity and the pending count in both states", () => {
+  // One accessible name across both states; aria-pressed carries the two states. The
+  // backlog is reported in both: while off it waits in the title, while on it rides the label.
+  assert.deepEqual(reviewFilterPresentation(false), { pressed: "false", title: "Show only collections marked for review", label: "For review" });
+  assert.deepEqual(reviewFilterPresentation(false, 1), { pressed: "false", title: "Show only collections marked for review (1 folder waiting)", label: "For review" });
+  assert.deepEqual(reviewFilterPresentation(false, 3), { pressed: "false", title: "Show only collections marked for review (3 folders waiting)", label: "For review" });
+  assert.deepEqual(reviewFilterPresentation(true, 1), { pressed: "true", title: "Showing 1 collection marked for review", label: "For review · 1" });
+  assert.deepEqual(reviewFilterPresentation(true, 4), { pressed: "true", title: "Showing 4 collections marked for review", label: "For review · 4" });
+  // An empty list still turns the filter on; it says so rather than counting nothing.
+  assert.deepEqual(reviewFilterPresentation(true, 0), { pressed: "true", title: "No collections are marked for review", label: "For review" });
+  assert.deepEqual(reviewFilterPresentation(true), { pressed: "true", title: "No collections are marked for review", label: "For review" });
 });

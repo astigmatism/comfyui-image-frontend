@@ -2992,6 +2992,56 @@ test("collection tiles escape names, cap previews at four, and collapse previews
   assert.match(gallery, /<div class="collection-grid"><div[^>]+collection-tile/);
 });
 
+test("the review mark badges a folder tile and carries its toggle in the action row", () => {
+  const collection = {
+    id: "collection-1",
+    name: "Review target",
+    generation_count: 3,
+    previews_enabled: false,
+    previews: [],
+  };
+  const unmarked = collectionTileMarkup(collection);
+  assert.doesNotMatch(unmarked, /is-for-review/);
+  assert.doesNotMatch(unmarked, /collection-review-badge/);
+  assert.match(
+    unmarked,
+    /class="collection-review-button" data-action="toggle-collection-review" data-collection-id="collection-1" aria-label="Mark collection Review target for review" aria-pressed="false" title="Mark collection Review target for review"/,
+  );
+
+  const marked = collectionTileMarkup({ ...collection, for_review: true });
+  assert.match(marked, /class="collection-tile is-for-review"/);
+  assert.match(marked, /class="collection-review-badge" title="Marked for review"/);
+  assert.match(
+    marked,
+    /class="collection-review-button" data-action="toggle-collection-review" data-collection-id="collection-1" aria-label="Unmark collection Review target for review" aria-pressed="true" title="Unmark collection Review target for review"/,
+  );
+  // The review toggle sits with the other bookmark actions, between the favorite and the rename.
+  const overlay = marked.slice(marked.indexOf('<div class="collection-tile-overlay">'));
+  assert.ok(
+    overlay.indexOf('data-action="toggle-collection-favorite"')
+      < overlay.indexOf('data-action="toggle-collection-review"')
+      && overlay.indexOf('data-action="toggle-collection-review"') < overlay.indexOf('data-action="rename-collection"'),
+  );
+
+  // The review list skips the parent match: the app hands it the marked folders from
+  // anywhere in the tree, and a folder two levels deep still renders beside its root.
+  const tree = [
+    { ...collection, id: "root-1", parent_id: null, for_review: true },
+    { ...collection, id: "child-1", parent_id: "root-1", for_review: false },
+    { ...collection, id: "nested-1", parent_id: "child-1", for_review: true },
+  ];
+  const markedFolders = tree.filter((item) => item.for_review);
+  const list = galleryMarkup([], { collections: markedFolders, flatCollections: true, reviewMode: true });
+  assert.match(list, /data-collection-id="root-1"/);
+  assert.match(list, /data-collection-id="nested-1"/);
+  assert.doesNotMatch(list, /data-collection-id="child-1"/);
+  const ordinary = galleryMarkup([], { collections: tree, currentCollectionId: "root-1" });
+  assert.match(ordinary, /data-collection-id="child-1"/);
+  assert.doesNotMatch(ordinary, /data-collection-id="nested-1"/);
+  const empty = galleryMarkup([], { collections: [], flatCollections: true, reviewMode: true });
+  assert.match(empty, /<h2>No collections marked for review<\/h2>/);
+});
+
 test("the folder caption is the reorder handle and tiles render in the order given", () => {
   const collection = {
     id: "collection-1",
@@ -3048,6 +3098,16 @@ test("collection bar renders escaped crumbs, current location, and no global pre
   assert.match(html, /data-action="new-collection"/);
   assert.doesNotMatch(html, /data-action="rename-collection"/);
   assert.doesNotMatch(html, /data-action="delete-collection"/);
+
+  // The review list is a view of its own: the trail ends at it rather than naming the
+  // folder the viewer was in when they turned it on.
+  const review = renderCollectionBar(collections, "beta", {
+    collectionsStatus: "ready",
+    reviewFilter: true,
+  });
+  assert.match(review, /data-action="open-collection" data-collection-id="">Home<\/a>/);
+  assert.match(review, /aria-current="location">For review<\/span>/);
+  assert.doesNotMatch(review, /Beta &lt;private&gt;/);
 });
 
 function nestedCollectionChain(levels) {

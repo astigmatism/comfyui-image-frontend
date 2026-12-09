@@ -34,6 +34,13 @@ export function selectionPlan(keys, state) {
       count: chosenCards.length + chosenFolders.length,
       allFavorited: [...chosenCards, ...chosenFolders].every((item) => item.is_favorite),
     },
+    // Review marks belong to folders alone and never travel with a subtree, so the bulk
+    // action names every chosen folder card individually.
+    review: {
+      collection_ids: chosenFolders.map((item) => item.id),
+      count: chosenFolders.length,
+      allMarked: chosenFolders.every((item) => item.for_review),
+    },
     downloadable: cards.some((item) => item.image_count > 0 || item.display_artifact?.content_url)
       || folderContents.some((item) => item.generation_count > 0),
     count: cards.length + folders.length,
@@ -164,6 +171,17 @@ export function bindGallerySelection(root, { getState, refresh, notify, openReru
 
   async function selectView(toggle = true) {
     if (busy || viewBusy) return;
+    // The review list is not a server view: it is the owner's marked folders, drawn from
+    // state the gallery already holds, so "select all" can only mean the cards on screen.
+    const state = getState();
+    if (state.reviewFilter && !state.reel && !state.reelsIndex) {
+      const visible = cards();
+      if (toggle && visible.length && visible.every((card) => selected.has(keyFor(card)))) { finish(); return; }
+      selected = new Set(visible.map(keyFor));
+      selecting = selected.size > 0;
+      sync();
+      return;
+    }
     if (toggle && galleryViewChecked(inventory, selected) === "true") { finish(); return; }
     const focusHeader = document.activeElement?.matches("[data-select-view]");
     const restoreFocus = () => { if (focusHeader) root.querySelector("[data-select-view]")?.focus({ preventScroll: true }); };
@@ -292,7 +310,12 @@ export function bindGallerySelection(root, { getState, refresh, notify, openReru
     const plan = selectionPlan(selected, selectionState());
     const tools = demoReelToolbarTools(state.reel);
     const classic = effectiveGalleryLayout(state) === "classic";
-    const all = classic ? galleryViewChecked(inventory, selected) === "true" : visibleCards.length > 0 && visibleCards.every((card) => selected.has(keyFor(card)));
+    // The review list is not a server view: it is the marked folders the gallery drew from
+    // state, so "select all" — and what counts as fully selected — can only mean the cards
+    // on screen, in any layout.
+    const reviewMode = Boolean(state.reviewFilter) && !state.reel && !state.reelsIndex;
+    const domView = !classic || reviewMode;
+    const all = domView ? visibleCards.length > 0 && visibleCards.every((card) => selected.has(keyFor(card))) : galleryViewChecked(inventory, selected) === "true";
     // Keep buttons connected through pointer presses and focus-driven refreshes.
     // Replacing a focused button fires focusout, which refreshes application state
     // and calls sync again; it also loses a click between pointerdown and pointerup.
@@ -301,6 +324,7 @@ export function bindGallerySelection(root, { getState, refresh, notify, openReru
       host.innerHTML = `<span class="selection-count" role="status">0<span class="selection-count-label"> selected</span></span>
         <button type="button" class="button low selection-tool" data-bulk-action="all"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="7" y="7" width="14" height="14" rx="2" /><path d="M16 3H5a2 2 0 0 0-2 2v11m8-2 2 2 4-4" /></svg></button>
         <button type="button" class="button low selection-tool" data-bulk-action="favorite" aria-label="Add to Favorites"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M20.8 4.6a5.5 5.5 0 0 0-7.8 0L12 5.7l-1.1-1.1a5.5 5.5 0 0 0-7.8 7.8L12 21l8.8-8.6a5.5 5.5 0 0 0 0-7.8Z" /></svg></button>
+        <button type="button" class="button low selection-tool" data-bulk-action="review" aria-label="Mark for review" title="Mark the selected folders for review">${icon("review")}</button>
         <button type="button" class="button low selection-tool" data-bulk-action="download" aria-label="Download selection" title="Download all available images, including folder contents, as a ZIP"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 3v12m-4-4 4 4 4-4M4 16v5h16v-5" /></svg></button>
         <button type="button" class="button low selection-tool" data-bulk-action="push-comfyui" aria-label="Send to ComfyUI" title="Copy the selected images into the ComfyUI input folder, where a workflow's file input can pick them up">${icon("push")}</button>
         ${openRerun ? '<button type="button" class="button low selection-tool" data-bulk-action="rerun" aria-label="Prompt Re-run…"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M20 11a8 8 0 1 0-2.3 5.7" /><path d="M20 4v7h-7" /><path d="m10 9 5 3-5 3Z" /></svg></button>' : ""}
@@ -323,11 +347,25 @@ export function bindGallerySelection(root, { getState, refresh, notify, openReru
     if (count.firstChild.nodeValue !== String(selected.size)) count.firstChild.nodeValue = String(selected.size);
     attribute(count, "aria-label", `${selected.size} selected`);
     attribute(count, "title", plan.summary);
-    button("all", all || (!classic && !visibleCards.length) || busy || viewBusy,
-      classic ? "Select the entire current view, including unloaded items" : `Select all ${visibleCards.length} loaded items`,
-      classic ? "Select all items in this view" : `Select loaded (${visibleCards.length})`);
+    button("all", all || (domView && !visibleCards.length) || busy || viewBusy,
+      domView ? `Select all ${visibleCards.length} loaded items` : "Select the entire current view, including unloaded items",
+      domView ? `Select loaded (${visibleCards.length})` : "Select all items in this view");
     button("favorite", !plan.favorites.count || plan.favorites.allFavorited || busy,
       plan.favorites.allFavorited ? "All selected items are already favorites" : "Add selected image and folder cards to Favorites");
+    // The review tool points the way the selection needs: folder cards to mark, or — once
+    // every chosen folder is already marked — the way back off the list.
+    const reviewDirection = !plan.review.count ? "none" : plan.review.allMarked ? "unmark" : "mark";
+    button("review", !plan.review.count || busy,
+      reviewDirection === "none"
+        ? "Select folders to mark for review"
+        : reviewDirection === "unmark"
+          ? `Unmark ${plural(plan.review.count, "selected folder")} from review`
+          : `Mark ${plural(plan.review.count, "selected folder")} for review`,
+      reviewDirection === "none"
+        ? "Mark for review"
+        : reviewDirection === "unmark"
+          ? "Unmark selected folders from review"
+          : "Mark selected folders for review");
     button("download", !plan.downloadable || busy);
     // A reel is not a folder the viewer can put things in or take things out of, so the toolbar
     // stops offering the tools that would ask it to: pushing into ComfyUI, moving, deleting.
@@ -512,6 +550,52 @@ export function bindGallerySelection(root, { getState, refresh, notify, openReru
     }
   }
 
+  // Review marks belong to each folder on its own, so the bulk action walks the selection's
+  // folder cards one PATCH at a time: there is no gallery scope to fold them into, and a
+  // partial failure still leaves every mark that did save exactly where the owner asked.
+  async function performBulkReview() {
+    if (busy) return;
+    const plan = selectionPlan(selected, selectionState());
+    const targets = plan.review.collection_ids;
+    if (!targets.length) return;
+    const mark = !plan.review.allMarked;
+    busy = true;
+    sync();
+    let succeeded = 0;
+    let failure = null;
+    try {
+      const results = await Promise.allSettled(
+        targets.map((id) => api(`/api/collections/${encodeURIComponent(id)}`, {
+          method: "PATCH",
+          body: JSON.stringify({ for_review: mark }),
+        })),
+      );
+      for (const result of results) {
+        if (result.status === "fulfilled") succeeded += 1;
+        else if (!failure) failure = result.reason;
+      }
+      if (!succeeded && failure) throw failure;
+      await refresh({ operation: "review", plan: { ...plan, review: { ...plan.review, for_review: mark } }, result: null });
+      const partial = results.some((result) => result.status === "rejected");
+      const marked = plural(succeeded, "folder");
+      notify(
+        partial
+          ? `${marked} ${mark ? "marked" : "unmarked"}; ${results.length - succeeded} failed${failure?.message ? `: ${failure.message}` : ""}.`
+          : mark ? `Marked ${marked} for review.` : `Unmarked ${marked} from review.`,
+        partial ? "error" : "success",
+      );
+    } catch (error) {
+      notify(error.message || "The review marks could not be saved.", "error");
+    } finally {
+      busy = false;
+      sync();
+      if (selecting) {
+        const button = root.querySelector('#gallery-selection-toolbar [data-bulk-action="review"]');
+        (button && !button.disabled ? button : root.querySelector('#gallery-selection-toolbar [data-bulk-action="clear"]'))?.focus({ preventScroll: true });
+      }
+    }
+  }
+
   root.addEventListener("gallery-select-group", (event) => {
     if (busy) return;
     const { id, generations } = event.detail;
@@ -559,6 +643,7 @@ export function bindGallerySelection(root, { getState, refresh, notify, openReru
         ? { generation_ids: plan.generation_ids, collection_ids: [], demo_reel: scope }
         : requestBody(plan) });
     }
+    else if (action === "review") void performBulkReview();
     else if (action === "favorite" || action === "download" || action === "push-comfyui") void performToolbarAction(action);
     else if (action === "close") activeDialog()?.close();
     else void perform(action);

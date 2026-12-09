@@ -103,6 +103,7 @@ class CollectionService:
                 updated_at=collection.updated_at,
                 generation_count=generation_counts.get(collection.id, 0),
                 previews_enabled=collection.previews_enabled,
+                for_review=collection.for_review,
                 position=collection.position,
                 is_favorite=collection.id in favorite_ids,
                 previews=previews.get(collection.id, []),
@@ -227,6 +228,8 @@ class CollectionService:
             collection.name = payload.name
         if payload.previews_enabled is not None:
             collection.previews_enabled = payload.previews_enabled
+        if payload.for_review is not None:
+            collection.for_review = payload.for_review
 
         if "parent_id" in payload.model_fields_set:
             new_parent_id = payload.parent_id

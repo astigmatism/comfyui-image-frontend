@@ -3,11 +3,11 @@ import { expect, test } from "@playwright/test";
 // What this browser remembers of the gallery: grouping and card size, kept apart from the account.
 const storedView = (page) => page.evaluate(() => localStorage.getItem("cif.gallery-view.v1"));
 
-async function fixture(page, { count = 525, activity = false, folderPreviews = true, layout = "By Prompt" } = {}) {
+async function fixture(page, { count = 525, activity = false, folderPreviews = true, layout = "By Prompt", folders: folderList = null } = {}) {
   const data = { arrivals: [], requests: [], operations: [], failInventory: false };
   const settings = { gallery_layout: "grouped", prompt_generation: { enabled: false, active_source: null, sources: {} }, active_source: null, runtime_id: null, sources: {}, model_selections: {}, quantity: 1, control_sections: {}, recent_resolutions: {}, creative_direction: "", assistant_mode: "refine", assistant_think: true, assistant_instructions: {}, use_creative_direction: false, max_generations: 200 };
   let preferences = { settings_initialized: true, settings, revision: 1, gallery_scale: 20, checkpoint_tiers: {} };
-  const folders = [{ id: "folder", parent_id: null, name: "Landscapes", generation_count: 3, previews: [], is_favorite: true, previews_enabled: folderPreviews }];
+  const folders = folderList || [{ id: "folder", parent_id: null, name: "Landscapes", generation_count: 3, previews: [], is_favorite: true, previews_enabled: folderPreviews }];
   // Three checkpoints, one of them with no recorded identity — the shape a real history has after
   // the checkpoint-identity migration left its oldest rows alone. They all ran on one published
   // workflow, because it is the model that splits this view, not the workflow.
@@ -38,6 +38,12 @@ async function fixture(page, { count = 525, activity = false, folderPreviews = t
     if (path.startsWith("/api/artifacts/")) return route.fulfill({ contentType: "image/svg+xml", body: '<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512"><rect width="512" height="512" fill="#25384d"/><path d="M0 400L180 100L360 400Z" fill="#66818f"/></svg>' });
     if (path === "/api/auth/session") result = { authenticated: true, app_title: "ImageGen V2", csrf_token: "fixture", user: { id: "gallery-view", username: "gallery", role: "user", must_change_password: false } };
     else if (path === "/api/collections") result = folders;
+    else if (/^\/api\/collections\/[^/]+$/.test(path) && request.method() === "PATCH") {
+      const body = request.postDataJSON();
+      const folder = folders.find((item) => item.id === path.split("/").at(-1));
+      if (folder && typeof body.for_review === "boolean") folder.for_review = body.for_review;
+      result = folder || {};
+    }
     else if (path === "/api/generations") {
       const offset = Number(url.searchParams.get("cursor") || 0);
       data.requests.push(offset);
@@ -409,4 +415,79 @@ test("a folder with previews off shows image cards without thumbnails, viewable 
   // Home has no folder preference, so its cards keep their thumbnails.
   await page.getByRole("link", { name: "Home" }).click();
   await expect(page.locator('#gallery [data-generation-id="g0"] img')).toHaveAttribute("data-thumbnail-state", "ready");
+});
+
+test("the review mark bookmarks a folder and the review filter gathers every marked folder", async ({ page }) => {
+  await fixture(page, {
+    count: 12,
+    folderPreviews: false,
+    folders: [
+      { id: "folder-a", parent_id: null, name: "Landscapes", generation_count: 3, previews: [], is_favorite: false, previews_enabled: false },
+      { id: "folder-b", parent_id: null, name: "Portraits", generation_count: 5, previews: [], is_favorite: false, previews_enabled: false },
+    ],
+  });
+  // The gallery reveals a card's controls only under a pointer that has been still for a
+  // moment, so arriving at a folder tile's actions means settling the pointer and waiting
+  // for the row to really appear.
+  const revealTile = async (tile) => {
+    await tile.scrollIntoViewIfNeeded();
+    await tile.hover();
+    const box = await tile.boundingBox();
+    await page.mouse.move(box.x + box.width / 2 + 3, box.y + box.height / 2);
+    await expect(tile).toHaveClass(/card-controls-visible/);
+  };
+  const filter = page.getByRole("button", { name: "For review", exact: true });
+  await expect(filter).toHaveAttribute("aria-pressed", "false");
+  await expect(filter).toHaveAttribute("title", "Show only collections marked for review");
+
+  // Mark one folder from its tile's action row: the tile wears the badge, and the filter
+  // button starts reporting the pending count.
+  const tileA = page.locator('.collection-tile[data-collection-id="folder-a"]');
+  await revealTile(tileA);
+  await tileA.locator('[data-action="toggle-collection-review"]').click();
+  await expect(tileA).toHaveClass(/is-for-review/);
+  await expect(tileA.locator(".collection-review-badge")).toBeVisible();
+  await expect(tileA.locator('[data-action="toggle-collection-review"]')).toHaveAttribute("aria-pressed", "true");
+  await expect(filter).toHaveAttribute("title", "Show only collections marked for review (1 folder waiting)");
+  await expect(filter.locator(".review-filter-label")).toHaveText("For review");
+
+  // The review list is the marked folders only: image cards step aside, and the trail
+  // says where the viewer is rather than naming the folder they were in.
+  await filter.click();
+  await expect(filter).toHaveAttribute("aria-pressed", "true");
+  await expect(page.locator('[data-gallery-card="collection"]')).toHaveCount(1);
+  await expect(page.locator('.collection-tile[data-collection-id="folder-b"]')).toHaveCount(0);
+  await expect(page.locator('[data-gallery-card="generation"]')).toHaveCount(0);
+  await expect(page.locator(".collection-crumbs")).toContainText("For review");
+
+  // Opening the marked folder is arriving at the review: the list steps aside and the
+  // folder's own view takes over.
+  await tileA.locator('[data-action="open-collection"]').click();
+  await expect(page).toHaveURL(/#\/c\/folder-a$/);
+  await expect(filter).toHaveAttribute("aria-pressed", "false");
+  await expect(page.locator(".collection-crumbs")).toContainText("Landscapes");
+
+  // Back home, the remaining folder joins the list in bulk: select its card and use the
+  // toolbar's review tool.
+  await page.getByRole("link", { name: "Home" }).click();
+  const tileB = page.locator('.collection-tile[data-collection-id="folder-b"]');
+  await revealTile(tileB);
+  await tileB.locator(".card-select-button").click();
+  await expect(selectedCount(page)).toHaveText("1 selected");
+  await page.locator('#gallery-selection-toolbar [data-bulk-action="review"]').click();
+  await expect(tileB).toHaveClass(/is-for-review/);
+  await expect(filter).toHaveAttribute("title", "Show only collections marked for review (2 folders waiting)");
+
+  // Selecting both folders and using the same tool walks back off the list, and the empty
+  // review list explains itself rather than offering the folder's "move cards in".
+  await revealTile(tileA);
+  await tileA.locator(".card-select-button").click();
+  await expect(selectedCount(page)).toHaveText("2 selected");
+  await expect(page.locator('#gallery-selection-toolbar [data-bulk-action="review"]')).toHaveAttribute("title", "Unmark 2 selected folders from review");
+  await page.locator('#gallery-selection-toolbar [data-bulk-action="review"]').click();
+  await expect(tileA).not.toHaveClass(/is-for-review/);
+  await expect(tileB).not.toHaveClass(/is-for-review/);
+  await filter.click();
+  await expect(page.locator(".empty-gallery")).toContainText("No collections marked for review");
+  await expect(filter.locator(".review-filter-label")).toHaveText("For review");
 });

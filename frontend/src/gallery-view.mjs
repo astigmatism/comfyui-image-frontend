@@ -112,6 +112,31 @@ export function favoritesFilterPresentation(mode) {
   return FAVORITES_PRESENTATION[normalizeFavoritesMode(mode)];
 }
 
+// The review filter is a two-state toggle over the folder grid: the ordinary gallery, or the
+// owner's marked folders as one flat list. Its accessible name stays "For review" so the
+// control keeps one identity across the two states, while the title and the visible label say
+// which way the view is filtered. The pending count is reported in both states: it is the
+// backlog the button exists for, and while the list is on it rides in the label as well.
+export function reviewFilterPresentation(active, pending = 0) {
+  const count = Math.max(0, Number(pending) || 0);
+  if (!active) {
+    return {
+      pressed: "false",
+      title: count
+        ? `Show only collections marked for review (${count} ${count === 1 ? "folder" : "folders"} waiting)`
+        : "Show only collections marked for review",
+      label: "For review",
+    };
+  }
+  return {
+    pressed: "true",
+    title: count
+      ? `Showing ${count} ${count === 1 ? "collection" : "collections"} marked for review`
+      : "No collections are marked for review",
+    label: count ? `For review · ${count}` : "For review",
+  };
+}
+
 export function galleryViewScope(state) {
   const mode = favoritesMode(state);
   return {

@@ -28,7 +28,7 @@ from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 
 LEGACY_REVISION = "7c9b2d4e6f81"
-HEAD_REVISION = "f2a9c4d7e615"
+HEAD_REVISION = "b6d2f8a4c917"
 DERIVATION_REVISION = "c43d89e12a70"
 THUMBNAIL_REVISION = "7d1a4c8e5b32"
 OPT_OUT_REVISION = "3f9c2a7d5b14"
