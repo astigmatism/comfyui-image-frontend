@@ -143,6 +143,8 @@ To change an existing title or trigger word, use the same POST with `kind: "edit
 
 Removal uses the same POST with `kind: "remove"` and the published `lora_id`; there is no file PUT. It removes the LoRA from every member and then deletes the weight once. The library's own members never block their shared LoRA's removal. A removal can still report `failed` with safe `blockers` when the file is referenced by a publication outside the library, an active job, native ComfyUI work, or an authoring workflow.
 
+A blocked change reports a short `message` that summarises the blocked action ("Removal was blocked.") and puts the reason in `blockers`; the two never repeat each other, and the browser renders the summary followed by the reason. For an active generation the reason names every holder — the Demo Reel, the requesting account, or another account — with the workflow and its state, and states how to clear it (wait, cancel, or pause the Demo Reel). Demo Reel generations belong to the system account and never appear in a browsing account's own activity count, so naming them is what keeps that refusal from reading as a mistake.
+
 `kind: "sync"` takes no LoRA fields. It republishes only the out-of-sync members with the library catalog (the ordered union of every member's LoRAs; the newest publication supplies titles and triggers). Sync never removes a LoRA from a workflow.
 
 Only one LoRA operation runs at a time. Reusing the same idempotency key for a different request is a conflict. A `repair_required` operation needs operator reconciliation before further changes. Each operation needs the version 2 (multi-source) ComfyUI companion; an older companion reports `lora_companion_upgrade_required`.

@@ -235,8 +235,12 @@ export function createAdminLoraController({ api, getCsrfToken, refreshSources, n
   async function finish(operation, kind, library) {
     state.pendingUploads.delete(library);
     if (operation.status !== "succeeded") {
-      const blocker = Array.isArray(operation.blockers) && operation.blockers.length ? ` ${operation.blockers.map((item) => typeof item === "string" ? item : item.message || item.code || "Dependency blocked removal").join(" ")}` : "";
-      state.error = `${operation.message || (operation.status === "repair_required" ? "LoRA operation requires repair." : "LoRA operation failed.")}${blocker}`;
+      const summary = operation.message || (operation.status === "repair_required" ? "LoRA operation requires repair." : "LoRA operation failed.");
+      // The server may repeat its own summary among the blockers. One sentence is enough to act on.
+      const reasons = (Array.isArray(operation.blockers) ? operation.blockers : [])
+        .map((item) => String(typeof item === "string" ? item : item?.message || item?.code || "Dependency blocked removal").trim())
+        .filter((item) => item && item !== String(summary).trim());
+      state.error = [summary, ...reasons].join(" ");
       state.status = "";
       render();
       return;

@@ -372,6 +372,44 @@ test("removal blocker leaves the published item and reports the reason", async (
   assert.match(controller.state.error, /active generation/);
 });
 
+test("a blocked removal names the holder once and never repeats its own summary", async () => {
+  const reason = "One accepted generation still needs this LoRA: the Demo Reel (Moody Krea2 Advanced v1, generating). Wait for it to finish, or pause the Demo Reel and try again.";
+  const api = async (path) => {
+    if (isLibrary(path)) return view([{ id: "portrait", label: "Portrait" }]);
+    if (path === "/api/admin/lora-operations") return { id: "operation-6", status: "running" };
+    if (path.endsWith("/operation-6")) return { id: "operation-6", status: "failed", message: "Removal was blocked.", blockers: [reason] };
+    throw new Error(`Unexpected path ${path}`);
+  };
+  const listeners = {};
+  const host = { isConnected: true, innerHTML: "", addEventListener(type, listener) { listeners[type] = listener; } };
+  const controller = createAdminLoraController({ api, getCsrfToken: () => "token", createId: () => "request-6", confirm: () => true, pause: async () => {}, refreshSources: async () => {} });
+  controller.mount(host, [{ source_key: "source-1" }], "source-1");
+  await waitFor(() => controller.state.library);
+  listeners.click({ target: { closest: (selector) => selector === "[data-admin-lora-remove]" ? { dataset: { adminLoraRemove: "portrait" } } : null } });
+  await waitFor(() => !controller.state.busy && controller.state.error);
+  assert.equal(controller.state.error, `Removal was blocked. ${reason}`);
+  assert.equal(controller.state.error.split("still needs this LoRA").length - 1, 1);
+  assert.match(controller.state.error, /pause the Demo Reel/);
+});
+
+test("a server that repeats its summary in blockers still reports one sentence", async () => {
+  const summary = "Removal was blocked.";
+  const api = async (path) => {
+    if (isLibrary(path)) return view([{ id: "portrait", label: "Portrait" }]);
+    if (path === "/api/admin/lora-operations") return { id: "operation-7", status: "running" };
+    if (path.endsWith("/operation-7")) return { id: "operation-7", status: "failed", message: summary, blockers: [summary] };
+    throw new Error(`Unexpected path ${path}`);
+  };
+  const listeners = {};
+  const host = { isConnected: true, innerHTML: "", addEventListener(type, listener) { listeners[type] = listener; } };
+  const controller = createAdminLoraController({ api, getCsrfToken: () => "token", createId: () => "request-7", confirm: () => true, pause: async () => {}, refreshSources: async () => {} });
+  controller.mount(host, [{ source_key: "source-1" }], "source-1");
+  await waitFor(() => controller.state.library);
+  listeners.click({ target: { closest: (selector) => selector === "[data-admin-lora-remove]" ? { dataset: { adminLoraRemove: "portrait" } } : null } });
+  await waitFor(() => !controller.state.busy && controller.state.error);
+  assert.equal(controller.state.error, summary);
+});
+
 test("an incomplete upload can be resumed with the selected file", async () => {
   const file = { name: "portrait.safetensors", size: 96 };
   let uploads = 0;

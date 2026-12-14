@@ -36,8 +36,10 @@ from ..errors import AppError
 from ..models import (
     ACTIVE_STATUSES,
     Generation,
+    GenerationStatus,
     LoraOperation,
     LoraOperationTarget,
+    User,
     UserPreference,
     WorkflowProfile,
 )
@@ -51,6 +53,7 @@ from ..schemas import (
     LoraOperationPublic,
     SourceRevision,
 )
+from .demo_reel_activity import SYSTEM_OWNER_ID
 from .lora_groups import prune_memberships
 from .lora_images import prune_library_images
 from .lora_library import Library, catalog_identities, libraries
@@ -73,6 +76,24 @@ _MESSAGES = {
     "remove": "LoRA removed from every library workflow.",
     "edit": "LoRA details updated in every library workflow.",
     "sync": "Library workflows now share the same LoRAs.",
+}
+# A dependency conflict is one sentence in `blockers` and a short summary in `message`, so the
+# browser never has to render the same sentence twice to explain one blocked change.
+_BLOCKED_SUMMARIES = {
+    "install": "The installation was blocked.",
+    "remove": "Removal was blocked.",
+    "edit": "The LoRA edit was blocked.",
+    "sync": "The library sync was blocked.",
+}
+_BLOCKED_SUMMARY_FALLBACK = "The LoRA operation was blocked."
+_DEMO_REEL_LABEL = "the Demo Reel"
+# Naming every holder is the point; naming more than a handful stops being readable.
+_MAX_NAMED_OWNERS = 3
+_ACTIVE_STATUS_WORDS = {
+    GenerationStatus.QUEUED: "waiting in the queue",
+    GenerationStatus.DISPATCHING: "starting",
+    GenerationStatus.RUNNING: "generating",
+    GenerationStatus.CANCEL_REQUESTED: "cancelling",
 }
 
 
@@ -162,6 +183,92 @@ def _graph_references_file(graph: Any, filename: str) -> bool:
         ):
             return True
     return False
+
+
+@dataclass(frozen=True)
+class _ActiveReference:
+    """One accepted generation that can still load a LoRA file, labelled for a human."""
+
+    owner: str
+    system: bool
+    mine: bool
+    status_word: str
+    workflow: str
+
+
+def _active_reference(
+    owner_id: str,
+    status: GenerationStatus,
+    workflow: str | None,
+    username: str | None,
+    actor_id: str | None,
+) -> _ActiveReference:
+    system = owner_id == SYSTEM_OWNER_ID
+    mine = not system and actor_id is not None and owner_id == actor_id
+    return _ActiveReference(
+        owner=(
+            _DEMO_REEL_LABEL
+            if system
+            else "your account"
+            if mine
+            else (username or "another account")
+        ),
+        system=system,
+        mine=mine,
+        status_word=_ACTIVE_STATUS_WORDS.get(status, "still working"),
+        workflow=workflow or "",
+    )
+
+
+def _active_blocker_message(references: Sequence[_ActiveReference]) -> str:
+    """Name every accepted generation that still needs the file, and how to clear it.
+
+    A Demo Reel generation belongs to the system account, so it never appears in the account
+    that is asking for the change as its own work. Naming it here is the only way that refusal
+    stops reading as a mistake.
+    """
+
+    groups: dict[str, list[_ActiveReference]] = {}
+    for reference in references:
+        groups.setdefault(reference.owner, []).append(reference)
+    named = list(groups.items())[:_MAX_NAMED_OWNERS]
+
+    clauses: list[str] = []
+    for owner, items in named:
+        words = ", ".join(dict.fromkeys(item.status_word for item in items))
+        where = f" ({items[0].workflow}, {words})" if items[0].workflow else f" ({words})"
+        if items[0].system:
+            subject = _DEMO_REEL_LABEL if len(items) == 1 else f"{len(items)} Demo Reel generations"
+        elif items[0].mine:
+            subject = "one of yours" if len(items) == 1 else f"{len(items)} of yours"
+        else:
+            subject = f"one from {owner}" if len(items) == 1 else f"{len(items)} from {owner}"
+        clauses.append(f"{subject}{where}")
+    hidden = len(references) - sum(len(items) for _, items in named)
+    if hidden > 0:
+        clauses.append(f"and {hidden} more")
+
+    count = len(references)
+    lead = (
+        "One accepted generation still needs this LoRA"
+        if count == 1
+        else f"{count} accepted generations still need this LoRA"
+    )
+    if any(item.system for item in references):
+        remedy = (
+            "Wait for it to finish, or pause the Demo Reel and try again."
+            if count == 1
+            else "Wait for them to finish, or pause the Demo Reel and try again."
+        )
+    elif all(item.mine for item in references):
+        remedy = (
+            "Wait for it to finish or cancel it."
+            if count == 1
+            else "Wait for them to finish or cancel them."
+        )
+    else:
+        remedy = "Wait for it to finish." if count == 1 else "Wait for them to finish."
+    return f"{lead}: {'; '.join(clauses)}. {remedy}"
 
 
 class LoraOperationService:
@@ -1038,19 +1145,40 @@ class LoraOperationService:
 
     # ------------------------------------------------------------------ execution
 
-    def _check_active_generations(self, filename: str) -> None:
+    def _check_active_generations(self, filename: str, actor_id: str | None = None) -> None:
+        """Refuse a removal while any accepted generation can still load the file.
+
+        Every account counts, including the system account's Demo Reel. Its generations belong
+        to no one browsing the gallery, so the refusal has to name them or it reads as a mistake.
+        """
+
         with self.container.db.session_factory() as session:
-            for generation in session.scalars(
-                select(Generation).where(Generation.status.in_(ACTIVE_STATUSES))
-            ):
-                if _graph_references_file(
-                    generation.compiled_graph_json, filename
-                ) or _graph_references_file(generation.submitted_graph_json, filename):
-                    raise AppError(
-                        "lora_active_generation",
-                        "An accepted generation still needs this LoRA file. Wait for it to finish.",
-                        status_code=409,
-                    )
+            rows = session.execute(
+                select(
+                    Generation.owner_id,
+                    Generation.status,
+                    Generation.workflow_display_name,
+                    Generation.compiled_graph_json,
+                    Generation.submitted_graph_json,
+                    User.username,
+                )
+                .outerjoin(User, User.id == Generation.owner_id)
+                .where(Generation.status.in_(ACTIVE_STATUSES))
+            ).all()
+        references = [
+            _active_reference(
+                row.owner_id, row.status, row.workflow_display_name, row.username, actor_id
+            )
+            for row in rows
+            if _graph_references_file(row.compiled_graph_json, filename)
+            or _graph_references_file(row.submitted_graph_json, filename)
+        ]
+        if references:
+            raise AppError(
+                "lora_active_generation",
+                _active_blocker_message(references),
+                status_code=409,
+            )
 
     async def _candidate(
         self,
@@ -1227,7 +1355,11 @@ class LoraOperationService:
                 self._update,
                 operation_id,
                 status="failed",
-                message=exc.message,
+                message=(
+                    _BLOCKED_SUMMARIES.get(row.action, _BLOCKED_SUMMARY_FALLBACK)
+                    if exc.status_code == 409
+                    else exc.message
+                ),
                 blockers=[exc.message] if exc.status_code == 409 else [],
             )
         except Exception:
@@ -1304,7 +1436,7 @@ class LoraOperationService:
             filename = str(next(iter(found)))
             await run_blocking(self._update, operation_id, internal={"model_filename": filename})
             if row.action == "remove":
-                await run_blocking(self._check_active_generations, filename)
+                await run_blocking(self._check_active_generations, filename, row.actor_id)
         finalized = 0
         replica_ids = list(self.container.image_pool.member_ids)
         published_at = datetime.now(UTC).isoformat().replace("+00:00", "Z")

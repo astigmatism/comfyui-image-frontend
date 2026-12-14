@@ -10,7 +10,8 @@ import pytest
 from app.domain.lora_stack import MAX_TRIGGER_WORD
 from app.errors import AppError
 from app.main import create_app
-from app.models import LoraOperation, LoraOperationTarget
+from app.models import Generation, LoraOperation, LoraOperationTarget
+from app.services.demo_reel_activity import SYSTEM_OWNER_ID
 from app.services.lora_operations import _graph_references_file, _Target
 from fastapi.testclient import TestClient
 from sqlalchemy import select
@@ -329,7 +330,7 @@ def test_edit_republishes_every_member_in_one_companion_operation(fake_state, se
             inventory.append((filename, present))
 
         service._verify_model_inventory = fake_inventory
-        service._check_active_generations = lambda _filename: pytest.fail(
+        service._check_active_generations = lambda _filename, _actor_id=None: pytest.fail(
             "Metadata edits should not block on active generations."
         )
         reconciled: list[int] = []
@@ -400,7 +401,7 @@ def test_a_trigger_phrase_reaches_every_member_verbatim(fake_state, settings_fac
             return None
 
         service._verify_model_inventory = fake_inventory
-        service._check_active_generations = lambda _filename: pytest.fail(
+        service._check_active_generations = lambda _filename, _actor_id=None: pytest.fail(
             "Metadata edits should not block on active generations."
         )
         service._reconcile_after_success = lambda *_args: None
@@ -653,6 +654,93 @@ def test_removal_blocks_frozen_generation_and_every_member_during_removal(
             assert blocked.json()["error"]["code"] == "lora_maintenance"
 
 
+def _accept_queued_generation(client: TestClient, label: str) -> str:
+    accepted = client.post(
+        "/api/generations",
+        json=_moody_payload(
+            client,
+            label,
+            checkpoint="v4_int8",
+            loras=[{"id": "a", "strength": 0}, {"id": "b", "strength": 0}],
+        ),
+        headers={"X-CSRF-Token": csrf(client)},
+    )
+    assert accepted.status_code == 201, accepted.text
+    return str(accepted.json()["id"])
+
+
+def _move_to_demo_reel(client: TestClient, generation_id: str) -> None:
+    """Re-own an accepted generation the way the Demo Reel owns the images it produces."""
+
+    container = client.app.state.container
+    with container.db.session_factory() as session:
+        container.demo_reels.config(session)  # creates the protected system account
+        generation = session.get(Generation, generation_id)
+        assert generation is not None
+        generation.owner_id = SYSTEM_OWNER_ID
+        session.commit()
+
+
+def test_blocked_removal_names_the_demo_reel_and_the_way_to_clear_it(fake_state, settings_factory):
+    with _client(fake_state, settings_factory, lora_management_secret=SECRET) as client:
+        ready_admin(client)
+        _sources(client)
+        _move_to_demo_reel(client, _accept_queued_generation(client, "the reel keeps it busy"))
+        service = client.app.state.container.lora_operations
+        with pytest.raises(AppError) as blocked:
+            service._check_active_generations("private/a.safetensors")
+        assert blocked.value.code == "lora_active_generation"
+        assert blocked.value.status_code == 409
+        # A reel generation belongs to the system account, so it is nobody's visible work.
+        # Naming it is the only way this refusal stops reading as a mistake.
+        assert "Demo Reel" in blocked.value.message
+        assert "pause the Demo Reel" in blocked.value.message
+
+
+def test_blocked_removal_names_the_account_that_holds_the_weight(fake_state, settings_factory):
+    with _client(fake_state, settings_factory, lora_management_secret=SECRET) as client:
+        admin = ready_admin(client)
+        _sources(client)
+        _accept_queued_generation(client, "your own queued generation")
+        service = client.app.state.container.lora_operations
+        with pytest.raises(AppError) as anonymous:
+            service._check_active_generations("private/a.safetensors")
+        assert anonymous.value.code == "lora_active_generation"
+        assert "admin" in anonymous.value.message
+        with pytest.raises(AppError) as owned:
+            service._check_active_generations("private/a.safetensors", str(admin["id"]))
+        assert owned.value.code == "lora_active_generation"
+        assert "one of yours" in owned.value.message
+        assert "cancel it" in owned.value.message
+
+
+def test_blocked_removal_reports_one_summary_and_one_reason(fake_state, settings_factory):
+    with _client(fake_state, settings_factory, lora_management_secret=SECRET) as client:
+        ready_admin(client)
+        _sources(client)
+        _move_to_demo_reel(client, _accept_queued_generation(client, "the reel keeps it busy"))
+        service = client.app.state.container.lora_operations
+        _mock_preflight(service)
+        service._schedule = lambda _operation_id: None
+        created = client.post(
+            "/api/admin/lora-operations",
+            json=_request_payload(_library(client), "remove", lora_id="a"),
+            headers={"X-CSRF-Token": csrf(client)},
+        )
+        assert created.status_code == 201, created.text
+        operation_id = created.json()["id"]
+        asyncio.run(service._run_guarded(operation_id))
+        reported = client.get(f"/api/admin/lora-operations/{operation_id}").json()
+        assert reported["status"] == "failed"
+        assert reported["message"] == "Removal was blocked."
+        assert len(reported["blockers"]) == 1
+        reason = reported["blockers"][0]
+        assert "Demo Reel" in reason
+        # The browser renders the summary and the reason together; neither repeats the other.
+        assert reported["message"] not in reason
+        assert reason not in reported["message"]
+
+
 def test_partial_commit_rolls_back_every_target(fake_state, settings_factory):
     with _client(fake_state, settings_factory, lora_management_secret=SECRET) as client:
         ready_admin(client)
@@ -660,7 +748,7 @@ def test_partial_commit_rolls_back_every_target(fake_state, settings_factory):
         service = client.app.state.container.lora_operations
         _mock_preflight(service)
         service._schedule = lambda _operation_id: None
-        service._check_active_generations = lambda _filename: None
+        service._check_active_generations = lambda _filename, _actor_id=None: None
         created = client.post(
             "/api/admin/lora-operations",
             json=_request_payload(_library(client), "remove", lora_id="a"),
@@ -687,7 +775,7 @@ def test_lost_prepare_reply_still_rolls_back_removal(fake_state, settings_factor
         service = client.app.state.container.lora_operations
         _mock_preflight(service)
         service._schedule = lambda _operation_id: None
-        service._check_active_generations = lambda _filename: None
+        service._check_active_generations = lambda _filename, _actor_id=None: None
         created = client.post(
             "/api/admin/lora-operations",
             json=_request_payload(_library(client), "remove", lora_id="a"),
@@ -755,7 +843,7 @@ def test_finalized_library_change_stays_recoverable_after_app_failure(
                 }
                 session.commit()
         candidates, calls = _fake_run(service, client, operation_id)
-        service._check_active_generations = lambda _filename: None
+        service._check_active_generations = lambda _filename, _actor_id=None: None
 
         async def failing_refresh(*_args, **_kwargs):
             if failure_point == "refresh":
