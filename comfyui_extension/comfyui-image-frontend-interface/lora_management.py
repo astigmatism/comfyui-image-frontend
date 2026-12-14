@@ -712,8 +712,14 @@ class LoraManagement:
         self._save(operation_id, journal)
         return result
 
-    def _references(self, sources: str | Iterable[str], filename: str) -> None:
-        """Refuse removal while anything outside this operation's targets needs the file."""
+    def _blocking_references(self, sources: str | Iterable[str], filename: str) -> None:
+        """Refuse removal while a published workflow or ComfyUI's native queue needs the file.
+
+        An authoring workflow is deliberately absent from this refusal. A draft that still names
+        a removed LoRA is reported afterwards instead of being allowed to keep the weight forever,
+        because a backup snapshot or an abandoned draft would otherwise block every removal in the
+        library until somebody remembers to clear it.
+        """
 
         excluded = {sources} if isinstance(sources, str) else set(sources)
         workflows = _confined(self.userdata, "workflows")
@@ -728,15 +734,6 @@ class LoraManagement:
             other_api = self._bundle_paths(_safe_source(other_source))["api"]
             if _active_api_reference(_parse(_regular_bytes(other_api)), filename):
                 raise ManagementError("LoRA is used by another published workflow")
-        for path in workflows.rglob("*.json"):
-            path = _confined(self.userdata, path.relative_to(self.userdata).as_posix())
-            if path.name.endswith((".api.json", ".interface.json")) or path.is_symlink():
-                continue
-            relative = path.relative_to(self.userdata).as_posix()
-            if relative in excluded:
-                continue
-            if _active_editable_reference(_parse(_regular_bytes(path)), filename):
-                raise ManagementError("LoRA is used by another authoring workflow")
         if self.queue is None:
             raise ManagementError("Native ComfyUI queue is unavailable")
         try:
@@ -747,6 +744,23 @@ class LoraManagement:
             raise
         except Exception as exc:
             raise ManagementError("Cannot inspect native ComfyUI queue") from exc
+
+    def _authoring_references(self, sources: str | Iterable[str], filename: str) -> list[str]:
+        """Every authoring workflow outside this operation's targets that still names the file."""
+
+        excluded = {sources} if isinstance(sources, str) else set(sources)
+        workflows = _confined(self.userdata, "workflows")
+        found: list[str] = []
+        for path in workflows.rglob("*.json"):
+            path = _confined(self.userdata, path.relative_to(self.userdata).as_posix())
+            if path.name.endswith((".api.json", ".interface.json")) or path.is_symlink():
+                continue
+            relative = path.relative_to(self.userdata).as_posix()
+            if relative in excluded:
+                continue
+            if _active_editable_reference(_parse(_regular_bytes(path)), filename):
+                found.append(relative)
+        return found
 
     def _catalog_items(self, items: Any) -> list[dict]:
         """Validate a complete library catalog for a set_catalog (sync) change."""
@@ -819,15 +833,20 @@ class LoraManagement:
     @staticmethod
     def _prepared_response(journal: dict, multi: bool) -> dict:
         targets = _journal_targets(journal)
+        advisory = journal.get("authoring_references")
+        advisory = [str(item) for item in advisory] if isinstance(advisory, list) else []
         if not multi:
             revision = targets[0]["candidate_revision"]
-            return {
+            response: dict[str, Any] = {
                 "state": "prepared",
                 "candidate_revision": revision,
                 "candidate_hashes": revision,
                 "filename": journal.get("filename"),
             }
-        return {
+            if advisory:
+                response["authoring_references"] = advisory
+            return response
+        response = {
             "state": "prepared",
             "filename": journal.get("filename"),
             "targets": [
@@ -839,6 +858,9 @@ class LoraManagement:
                 for target in targets
             ],
         }
+        if advisory:
+            response["authoring_references"] = advisory
+        return response
 
     def _validated_install(self, operation_id: str, change: dict) -> tuple[str, str, str, str]:
         lora_id, label, trigger = change.get("id"), change.get("label"), change.get("trigger_word")
@@ -1025,9 +1047,13 @@ class LoraManagement:
             if candidate["publication_id"] != target["publication_id"]:
                 raise ManagementError("Candidate publication identity mismatch")
             prepared.append((target, raw, new_raw, old, candidate))
+        authoring_references: list[str] = []
         if action == "remove":
             assert filename is not None
-            self._references({target["source_path"] for target in targets}, filename)
+            sources = {target["source_path"] for target in targets}
+            self._blocking_references(sources, filename)
+            # Reported, never refused: the weight is going away either way.
+            authoring_references = self._authoring_references(sources, filename)
         opdir.mkdir(parents=True, exist_ok=True)
         journal_targets = []
         for index, (target, raw, new_raw, old, candidate) in enumerate(prepared):
@@ -1051,6 +1077,8 @@ class LoraManagement:
             "model_writer": self.model_writer,
             "request": payload,
         }
+        if authoring_references:
+            journal["authoring_references"] = authoring_references
         if not multi:
             journal["source_path"] = journal_targets[0]["source_path"]
             journal["expected_revision"] = journal_targets[0]["expected_revision"]
@@ -1167,9 +1195,10 @@ class LoraManagement:
         if self.model_writer:
             filename = journal["filename"]
             # Every target is committed without the file now, so only outside
-            # publications, authoring workflows, and the native queue can still block.
+            # publications and the native queue can still block. An authoring
+            # workflow is reported by the prepare response, never re-refused here.
             sources = {target["source_path"] for target in _journal_targets(journal)}
-            self._references(sources, filename)
+            self._blocking_references(sources, filename)
             target_file = _file_under(self.root, filename)
             quarantine = self._stage_path(operation_id, ".quarantine")
             os.replace(target_file, quarantine)

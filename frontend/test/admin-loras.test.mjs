@@ -372,6 +372,35 @@ test("removal blocker leaves the published item and reports the reason", async (
   assert.match(controller.state.error, /active generation/);
 });
 
+test("a removal reports the generation it cancelled and the drafts left naming it", async () => {
+  const api = async (path) => {
+    if (isLibrary(path)) return view([{ id: "portrait", label: "Portrait" }]);
+    if (path === "/api/admin/lora-operations") return { id: "operation-8", status: "running" };
+    if (path.endsWith("/operation-8")) return {
+      id: "operation-8",
+      status: "succeeded",
+      result: {
+        cancelled_generations_message: "Cancelled one accepted generation that still needed this LoRA: the Demo Reel (Moody Krea2 Advanced v1, generating).",
+        authoring_references: ["workflows/Moody/draft.json"],
+      },
+    };
+    throw new Error(`Unexpected path ${path}`);
+  };
+  const listeners = {};
+  const host = { isConnected: true, innerHTML: "", addEventListener(type, listener) { listeners[type] = listener; } };
+  let refreshes = 0;
+  const controller = createAdminLoraController({ api, getCsrfToken: () => "token", createId: () => "request-8", confirm: () => true, pause: async () => {}, refreshSources: async () => { refreshes += 1; } });
+  controller.mount(host, [{ source_key: "source-1" }], "source-1");
+  await waitFor(() => controller.state.library);
+  listeners.click({ target: { closest: (selector) => selector === "[data-admin-lora-remove]" ? { dataset: { adminLoraRemove: "portrait" } } : null } });
+  await waitFor(() => refreshes === 1 && !controller.state.busy);
+  // A cancelled generation and a stale draft are both real consequences; neither is silent.
+  assert.match(controller.state.status, /Cancelled one accepted generation/);
+  assert.match(controller.state.status, /the Demo Reel \(Moody Krea2 Advanced v1, generating\)\./);
+  assert.match(controller.state.status, /Still named by one ComfyUI authoring workflow: workflows\/Moody\/draft\.json\./);
+  assert.equal(controller.state.error, "");
+});
+
 test("a blocked removal names the holder once and never repeats its own summary", async () => {
   const reason = "One accepted generation still needs this LoRA: the Demo Reel (Moody Krea2 Advanced v1, generating). Wait for it to finish, or pause the Demo Reel and try again.";
   const api = async (path) => {

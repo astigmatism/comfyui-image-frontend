@@ -89,6 +89,10 @@ _BLOCKED_SUMMARY_FALLBACK = "The LoRA operation was blocked."
 _DEMO_REEL_LABEL = "the Demo Reel"
 # Naming every holder is the point; naming more than a handful stops being readable.
 _MAX_NAMED_OWNERS = 3
+# A cancellation ComfyUI has not acted on yet is a race, not a refusal. Bounded, so a runtime
+# that is genuinely busy still fails loudly instead of holding the operation open.
+_PREPARE_QUEUE_ATTEMPTS = 6
+_PREPARE_QUEUE_DELAY_SECONDS = 2.0
 _ACTIVE_STATUS_WORDS = {
     GenerationStatus.QUEUED: "waiting in the queue",
     GenerationStatus.DISPATCHING: "starting",
@@ -189,11 +193,14 @@ def _graph_references_file(graph: Any, filename: str) -> bool:
 class _ActiveReference:
     """One accepted generation that can still load a LoRA file, labelled for a human."""
 
-    owner: str
+    generation_id: str
+    owner_id: str
+    status: GenerationStatus
     system: bool
     mine: bool
-    status_word: str
-    workflow: str
+    label: str
+    prompt_id: str | None
+    instance_id: str | None
 
 
 def _active_reference(
@@ -202,73 +209,48 @@ def _active_reference(
     workflow: str | None,
     username: str | None,
     actor_id: str | None,
+    *,
+    generation_id: str,
+    prompt_id: str | None,
+    instance_id: str | None,
 ) -> _ActiveReference:
     system = owner_id == SYSTEM_OWNER_ID
     mine = not system and actor_id is not None and owner_id == actor_id
+    owner = (
+        _DEMO_REEL_LABEL if system else "your account" if mine else (username or "another account")
+    )
+    state = _ACTIVE_STATUS_WORDS.get(status, "still working")
     return _ActiveReference(
-        owner=(
-            _DEMO_REEL_LABEL
-            if system
-            else "your account"
-            if mine
-            else (username or "another account")
-        ),
+        generation_id=generation_id,
+        owner_id=owner_id,
+        status=status,
         system=system,
         mine=mine,
-        status_word=_ACTIVE_STATUS_WORDS.get(status, "still working"),
-        workflow=workflow or "",
+        label=f"{owner} ({workflow}, {state})" if workflow else f"{owner} ({state})",
+        prompt_id=prompt_id,
+        instance_id=instance_id,
     )
 
 
-def _active_blocker_message(references: Sequence[_ActiveReference]) -> str:
-    """Name every accepted generation that still needs the file, and how to clear it.
+def _cancelled_message(labels: Sequence[str]) -> str:
+    """Name the accepted generations a removal had to cancel, for the operation result.
 
     A Demo Reel generation belongs to the system account, so it never appears in the account
-    that is asking for the change as its own work. Naming it here is the only way that refusal
-    stops reading as a mistake.
+    that is asking for the change as its own work. Naming it here is the only way the report
+    stops reading as a disappearance.
     """
 
-    groups: dict[str, list[_ActiveReference]] = {}
-    for reference in references:
-        groups.setdefault(reference.owner, []).append(reference)
-    named = list(groups.items())[:_MAX_NAMED_OWNERS]
-
-    clauses: list[str] = []
-    for owner, items in named:
-        words = ", ".join(dict.fromkeys(item.status_word for item in items))
-        where = f" ({items[0].workflow}, {words})" if items[0].workflow else f" ({words})"
-        if items[0].system:
-            subject = _DEMO_REEL_LABEL if len(items) == 1 else f"{len(items)} Demo Reel generations"
-        elif items[0].mine:
-            subject = "one of yours" if len(items) == 1 else f"{len(items)} of yours"
-        else:
-            subject = f"one from {owner}" if len(items) == 1 else f"{len(items)} from {owner}"
-        clauses.append(f"{subject}{where}")
-    hidden = len(references) - sum(len(items) for _, items in named)
+    named = list(labels[:_MAX_NAMED_OWNERS])
+    hidden = len(labels) - len(named)
     if hidden > 0:
-        clauses.append(f"and {hidden} more")
-
-    count = len(references)
+        named.append(f"and {hidden} more")
+    count = len(labels)
     lead = (
-        "One accepted generation still needs this LoRA"
+        "Cancelled one accepted generation that still needed this LoRA"
         if count == 1
-        else f"{count} accepted generations still need this LoRA"
+        else f"Cancelled {count} accepted generations that still needed this LoRA"
     )
-    if any(item.system for item in references):
-        remedy = (
-            "Wait for it to finish, or pause the Demo Reel and try again."
-            if count == 1
-            else "Wait for them to finish, or pause the Demo Reel and try again."
-        )
-    elif all(item.mine for item in references):
-        remedy = (
-            "Wait for it to finish or cancel it."
-            if count == 1
-            else "Wait for them to finish or cancel them."
-        )
-    else:
-        remedy = "Wait for it to finish." if count == 1 else "Wait for them to finish."
-    return f"{lead}: {'; '.join(clauses)}. {remedy}"
+    return f"{lead}: {'; '.join(named)}."
 
 
 class LoraOperationService:
@@ -1145,21 +1127,29 @@ class LoraOperationService:
 
     # ------------------------------------------------------------------ execution
 
-    def _check_active_generations(self, filename: str, actor_id: str | None = None) -> None:
-        """Refuse a removal while any accepted generation can still load the file.
+    async def _cancel_active_generations(
+        self, filename: str, actor_id: str | None = None
+    ) -> list[str]:
+        """Cancel every accepted generation that can still load the file, and name them.
 
-        Every account counts, including the system account's Demo Reel. Its generations belong
-        to no one browsing the gallery, so the refusal has to name them or it reads as a mistake.
+        A removal deletes the weight, so a generation that would still load it cannot survive the
+        operation. Cancelling is the alternative to refusing it: the gallery keeps its own record
+        of what was cancelled, and the Demo Reel simply makes another image later. Every account
+        counts, including the system account's Demo Reel, whose generations belong to no one
+        browsing the gallery.
         """
 
         with self.container.db.session_factory() as session:
             rows = session.execute(
                 select(
+                    Generation.id,
                     Generation.owner_id,
                     Generation.status,
                     Generation.workflow_display_name,
                     Generation.compiled_graph_json,
                     Generation.submitted_graph_json,
+                    Generation.comfyui_prompt_id,
+                    Generation.comfyui_instance_id,
                     User.username,
                 )
                 .outerjoin(User, User.id == Generation.owner_id)
@@ -1167,18 +1157,49 @@ class LoraOperationService:
             ).all()
         references = [
             _active_reference(
-                row.owner_id, row.status, row.workflow_display_name, row.username, actor_id
+                row.owner_id,
+                row.status,
+                row.workflow_display_name,
+                row.username,
+                actor_id,
+                generation_id=row.id,
+                prompt_id=row.comfyui_prompt_id,
+                instance_id=row.comfyui_instance_id,
             )
             for row in rows
             if _graph_references_file(row.compiled_graph_json, filename)
             or _graph_references_file(row.submitted_graph_json, filename)
         ]
-        if references:
-            raise AppError(
-                "lora_active_generation",
-                _active_blocker_message(references),
-                status_code=409,
+        cancelled: list[str] = []
+        for reference in references:
+            if reference.status == GenerationStatus.CANCEL_REQUESTED:
+                continue  # already on its way out; cancelling twice would misreport it
+            await self.container.generations.cancel_owned(
+                reference.owner_id, reference.generation_id
             )
+            cancelled.append(reference.label)
+        return cancelled
+
+    async def _prepare(
+        self, adapter: ComfyUIAdapter, operation_id: str, body: Mapping[str, Any]
+    ) -> dict[str, Any]:
+        """Ask one replica to prepare an operation, waiting out a queue this app just emptied.
+
+        Cancelling a generation only requests the cancellation; ComfyUI drops the prompt a moment
+        later. Retrying the prepare is safe because an already-prepared journal is returned as it
+        stands, and the bound keeps a genuinely busy runtime a refusal rather than a hang.
+        """
+
+        for attempt in range(_PREPARE_QUEUE_ATTEMPTS):
+            try:
+                return await self._request(
+                    adapter, "POST", f"/operations/{operation_id}/prepare", json_body=body
+                )
+            except AppError as exc:
+                if exc.code != "native_queue_active" or attempt + 1 >= _PREPARE_QUEUE_ATTEMPTS:
+                    raise
+                await asyncio.sleep(_PREPARE_QUEUE_DELAY_SECONDS)
+        raise AssertionError("unreachable")
 
     async def _candidate(
         self,
@@ -1435,8 +1456,10 @@ class LoraOperationService:
                 )
             filename = str(next(iter(found)))
             await run_blocking(self._update, operation_id, internal={"model_filename": filename})
-            if row.action == "remove":
-                await run_blocking(self._check_active_generations, filename, row.actor_id)
+        cancelled: list[str] = []
+        if row.action == "remove":
+            assert filename is not None
+            cancelled = await self._cancel_active_generations(filename, row.actor_id)
         finalized = 0
         replica_ids = list(self.container.image_pool.member_ids)
         published_at = datetime.now(UTC).isoformat().replace("+00:00", "Z")
@@ -1457,11 +1480,13 @@ class LoraOperationService:
             # Prepare every replica before any commit. The writer establishes the journal.
             order = [writer_id, *[item for item in replica_ids if item != writer_id]]
             candidates: dict[str, dict[str, str]] = {}
+            advisories: list[str] = []
             for instance_id in order:
                 adapter = self.container.comfyui_instances.get(instance_id)
-                prepared = await self._request(
-                    adapter, "POST", f"/operations/{operation_id}/prepare", json_body=body
-                )
+                prepared = await self._prepare(adapter, operation_id, body)
+                for item in prepared.get("authoring_references") or []:
+                    if isinstance(item, str) and item not in advisories:
+                        advisories.append(item)
                 announced = {
                     item.get("source_path"): item.get("candidate_revision")
                     for item in prepared.get("targets") or []
@@ -1526,7 +1551,7 @@ class LoraOperationService:
                 operation_id,
                 status="succeeded",
                 message=_MESSAGES[row.action],
-                result=self._result(targets, change),
+                result=self._result(targets, change, cancelled, advisories),
             )
         except BaseException:
             if finalized:
@@ -1551,12 +1576,25 @@ class LoraOperationService:
             raise
 
     @staticmethod
-    def _result(targets: list[_Target], change: Mapping[str, Any]) -> dict[str, Any]:
-        return {
+    def _result(
+        targets: list[_Target],
+        change: Mapping[str, Any],
+        cancelled: Sequence[str] = (),
+        authoring_references: Sequence[str] = (),
+    ) -> dict[str, Any]:
+        result: dict[str, Any] = {
             "lora_id": change.get("id"),
             "workflows": len(targets),
             "revisions": {target.source_key: target.candidate for target in targets},
         }
+        # What the removal had to set aside, so a cancelled generation or a stale draft is
+        # reported rather than silently left behind.
+        if cancelled:
+            result["cancelled_generations"] = list(cancelled)
+            result["cancelled_generations_message"] = _cancelled_message(cancelled)
+        if authoring_references:
+            result["authoring_references"] = list(authoring_references)
+        return result
 
     def _reconcile_after_success(
         self, targets: list[_Target], change: Mapping[str, Any], filename: str | None

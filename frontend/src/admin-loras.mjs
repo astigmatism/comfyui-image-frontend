@@ -246,6 +246,19 @@ export function createAdminLoraController({ api, getCsrfToken, refreshSources, n
       return;
     }
     state.status = successMessages[kind] || successMessages.install;
+    const result = operation.result && typeof operation.result === "object" ? operation.result : {};
+    const notes = [];
+    const cancelled = typeof result.cancelled_generations_message === "string" ? result.cancelled_generations_message.trim() : "";
+    if (cancelled) notes.push(cancelled);
+    const drafts = (Array.isArray(result.authoring_references) ? result.authoring_references : [])
+      .filter((item) => typeof item === "string" && item.trim())
+      .map((item) => item.trim());
+    if (drafts.length) {
+      notes.push(drafts.length === 1
+        ? `Still named by one ComfyUI authoring workflow: ${drafts[0]}.`
+        : `Still named by ${drafts.length} ComfyUI authoring workflows.`);
+    }
+    if (notes.length) state.status = `${state.status} ${notes.join(" ")}`;
     state.error = "";
     state.editingLoraId = null;
     state.editDraft = null;

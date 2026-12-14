@@ -161,7 +161,7 @@ class LibraryOperationTests(unittest.TestCase):
         with self.assertRaisesRegex(management.ManagementError, "another published workflow"):
             self.primary.prepare(str(uuid.uuid4()), payload)
 
-    def test_removal_still_blocked_by_an_authoring_workflow(self):
+    def test_removal_reports_an_authoring_workflow_without_blocking(self):
         authoring = self.primary_user / "workflows" / "Moody" / "draft.json"
         authoring.parent.mkdir(parents=True)
         authoring.write_text(
@@ -178,8 +178,12 @@ class LibraryOperationTests(unittest.TestCase):
             )
         )
         payload = self._request({"action": "remove", "id": "shared"})
-        with self.assertRaisesRegex(management.ManagementError, "authoring workflow"):
-            self.primary.prepare(str(uuid.uuid4()), payload)
+        prepared = self.primary.prepare(str(uuid.uuid4()), payload)
+        # A draft that still names the LoRA is reported, never allowed to keep the weight:
+        # a stale backup or an abandoned draft would otherwise block every removal forever.
+        self.assertEqual(prepared.get("authoring_references"), ["workflows/Moody/draft.json"])
+        mirrored = self.mirror.prepare(str(uuid.uuid4()), payload)
+        self.assertNotIn("authoring_references", mirrored)
 
     def test_quarantine_rechecks_outside_references_after_commit(self):
         operation_id = str(uuid.uuid4())
