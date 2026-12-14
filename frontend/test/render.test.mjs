@@ -1344,6 +1344,37 @@ test("source picker presents every checkpoint as a draggable selectable card", (
   assert.match(html, /1 checkpoint selected · 1 generation will be queued/);
 });
 
+test("a selection handed to the picker is reported as a status, escaped, and optional", () => {
+  const sources = [
+    {
+      source_key: "workflow",
+      display_name: "Portrait Workflow",
+      available: true,
+      model_selectors: [
+        {
+          parameter_id: "checkpoint",
+          label: "Checkpoint",
+          default: "v1",
+          choices: [{ value: "v1", label: "Version 1", checkpoint_id: "cp1_" + "1".repeat(64) }],
+        },
+      ],
+    },
+  ];
+  const notice = 'Pre-checked the 1 checkpoint that made 2 of your 3 selected images, replacing the 0 checkpoints this workflow was set to run. Portrait Workflow does not offer 1 of them: “<Utopic> & Co.”.';
+  const html = sourcePickerDialogMarkup(sources, {
+    sourceKey: "workflow",
+    modelSelectionsBySource: { workflow: { checkpoint: ["v1"] } },
+    notice,
+  });
+  assert.match(html, /<p class="source-picker-notice" role="status">Pre-checked the 1 checkpoint that made 2 of your 3 selected images/);
+  // A model name is text the workflow published, never markup this dialog draws.
+  assert.ok(html.includes("&lt;Utopic&gt; &amp; Co."), html);
+  // The notice sits with the checkpoints it describes, above the tier board.
+  assert.ok(html.indexOf("source-picker-notice") < html.indexOf("data-checkpoint-tier-board"));
+  const quiet = sourcePickerDialogMarkup(sources, { sourceKey: "workflow", modelSelectionsBySource: { workflow: { checkpoint: ["v1"] } } });
+  assert.doesNotMatch(quiet, /source-picker-notice/);
+});
+
 test("source picker renders persisted preference tiers without legacy metadata", () => {
   const sources = [
     {

@@ -363,6 +363,7 @@ export function sourcePickerDialogMarkup(
     modelSelectionsBySource = {},
     checkpointTiers = {},
     searchQuery = "",
+    notice = "",
   } = {},
 ) {
   const availableSources = (Array.isArray(sources) ? sources : []).filter(
@@ -426,7 +427,9 @@ export function sourcePickerDialogMarkup(
         <div class="source-workflow-row" role="radiogroup" aria-labelledby="source-workflow-label">${sourceWorkflowRowMarkup(rankedSources, activeSourceKey)}</div>
       </div>
       <div class="checkpoint-picker-heading">
-        <div><span><h3>Checkpoints</h3><small data-source-selection-count>${escapeHtml(`${selectedCount} of ${totalCount} selected`)}</small></span><p>Drag checkpoints between tiers. New checkpoints start at C.</p></div>
+        <div><span><h3>Checkpoints</h3><small data-source-selection-count>${escapeHtml(`${selectedCount} of ${totalCount} selected`)}</small></span><p>Drag checkpoints between tiers. New checkpoints start at C.</p>${/* A selection handed to the picker says what it did and what the
+           workflow could not offer. It sits with the counts it describes, and is a status rather
+           than an alert: the draft is editable and still cancellable. */ ""}${notice ? `<p class="source-picker-notice" role="status">${escapeHtml(notice)}</p>` : ""}</div>
         <div class="checkpoint-picker-tools">
           <label class="checkpoint-search"><svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.5" cy="8.5" r="5.5" /><path d="m13 13 4 4" /></svg><input type="search" data-checkpoint-search placeholder="Search checkpoints" value="${escapeHtml(searchQuery)}" aria-label="Search checkpoints" /></label>
           <button type="button" class="button low" data-action="select-all-checkpoints" ${!totalCount || selectedCount === totalCount ? "disabled" : ""}>Select all</button>

@@ -29,6 +29,9 @@ export const icons = {
   // through again. The tile badge, the tile's review action, the bulk toolbar tool,
   // and the topbar filter all draw this one glyph.
   review: '<path d="M2 12Q7 5 12 5t10 7Q17 19 12 19T2 12Z" /><circle cx="12" cy="12" r="3" />',
+  // A model: the chip the checkpoint picker ranks. The selection toolbar's tool that hands the
+  // checkpoints a selection was made with to the generation panel draws this glyph.
+  checkpoints: '<rect x="7" y="7" width="10" height="10" rx="2" /><path d="M10 3v4M14 3v4M10 17v4M14 17v4M3 10h4M3 14h4M17 10h4M17 14h4" />',
 };
 
 export function icon(name) {

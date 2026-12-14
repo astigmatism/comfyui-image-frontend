@@ -4530,6 +4530,15 @@ dialog::backdrop {
   font-variant-numeric: tabular-nums;
 }
 
+/* What a selection handed to the picker says about itself. Styled like the picker's own hint line
+   rather than as an alert: the draft is editable, and Cancel is still one keystroke away. */
+.source-picker-notice {
+  margin: 8px 0 0;
+  color: var(--muted);
+  font-size: 0.74rem;
+  overflow-wrap: anywhere;
+}
+
 .prompt-editor-content {
   display: grid;
   grid-template-rows: auto minmax(180px, 1fr) auto auto;

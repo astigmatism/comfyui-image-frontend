@@ -21,7 +21,7 @@ import { createSettingsSync, settingsEqual } from "./user-settings.mjs";
 import { createAutoGenerationSync } from "./auto-generation-sync.mjs";
 import { automaticPromptUpdate, olderAutomaticProgress } from "./auto-generation-progress.mjs";
 import { bindGalleryGroups } from "./gallery-groups.mjs";
-import { bindGalleryCheckpoints } from "./gallery-checkpoints.mjs";
+import { bindGalleryCheckpoints, checkpointSelectionNotice, checkpointSelectionReport, checkpointSelectionSummary } from "./gallery-checkpoints.mjs";
 import { galleryBrowsingOrder } from "./gallery-order.mjs";
 import { installLoraStackControls, subjectLoraTrigger } from "./lora-stack.mjs";
 import { installLoraManager, loraImagePath } from "./lora-manager.mjs";
@@ -604,6 +604,8 @@ function bindDelegatedEvents() {
     notify: toast,
     openRerun: (selection) => openPromptRerun(selection),
     rerunBlocked: promptRerunBlockedReason,
+    openCheckpoints: (plan, button) => openCheckpointsFromSelection(plan, button),
+    checkpointsBlocked: checkpointsBlockedReason,
   });
   userActivityReporter = installActivityReporting({ send: () => api("/api/activity", { method: "POST" }), ready: () => Boolean(state.session?.authenticated && !state.session?.user?.must_change_password) });
   demoReelSettings = createDemoReelSettings({
@@ -750,6 +752,49 @@ function openPromptRerun({ body }) {
   if (reason) { toast(reason, "error"); return; }
   if (!selectedGenerationSource()) { toast("Choose a generation source in the control panel first.", "error"); return; }
   void promptRerunController()?.open({ body });
+}
+
+// The checkpoints a selection stands for belong to the workflow that made them, but the panel can
+// only run the checkpoints its own workflow offers. Matching is therefore by the shared checkpoint
+// identity, against the workflow the panel is set to — never by a label, which is one workflow's
+// private wording — and whatever that workflow does not offer is named rather than substituted.
+function checkpointsBlockedReason() {
+  const source = selectedGenerationSource();
+  if (!source) return "Choose a generation source in the control panel first.";
+  if (!sourceModelSelectors(source).length) return "This workflow offers no checkpoint choices.";
+  return null;
+}
+
+function openCheckpointsFromSelection(plan, button) {
+  const source = selectedGenerationSource();
+  const selector = sourceModelSelectors(source)[0];
+  if (!source || !selector) {
+    const reason = checkpointsBlockedReason();
+    if (reason) toast(reason, "error");
+    return;
+  }
+  const workflow = String(source.display_name || source.source_key || "").trim() || "This workflow";
+  const report = checkpointSelectionReport(plan.cards, selector);
+  // Nothing matched, so there is no draft worth opening: the picker's Apply would be a no-op and
+  // the report is the whole answer.
+  if (!report.values.length) { toast(checkpointSelectionSummary(report, workflow), "error"); return; }
+  const opened = openSourcePicker({
+    returnFocus: button,
+    prepare: (draft) => {
+      const key = draft.sourceKey;
+      const previous = draft.modelSelectionsBySource?.[key]?.[selector.parameter_id] || [];
+      draft.modelSelectionsBySource[key] = {
+        ...draft.modelSelectionsBySource[key],
+        [selector.parameter_id]: report.values,
+      };
+      // Edited, so the carry-over preview never overwrites what the selection asked for, and so
+      // applying writes this workflow's stored selection.
+      markSourcePickerDraftEdited(key);
+      draft.origin = "selection";
+      draft.notice = checkpointSelectionNotice(report, workflow, previous.length);
+    },
+  });
+  if (!opened) toast("The generation source picker is already open. Finish it first.", "error");
 }
 
 async function submitPromptRerun(body, plannedTotal) {
@@ -1196,20 +1241,23 @@ function sourcesForPicker() {
   );
 }
 
-function openSourcePickerDialog(button) {
+// One path opens the picker, whoever asked: the panel's own trigger, the Prompt Re-run dialog's
+// trigger, or the gallery selection toolbar handing a selection's checkpoints over. The last of
+// those arrives with a `prepare` step that rewrites the draft before it is drawn, so the owner sees
+// the checkpoints those images made and can still cancel.
+function openSourcePicker({ returnFocus, context = null, prepare = null }) {
   const dialog = document.querySelector("#source-picker-dialog");
-  if (!dialog || dialog.open || button.disabled || !state.activeSourceKey) return;
-  sourcePickerContext = button.closest("#gallery-rerun-dialog") ? promptRerun?.controller.sourcePickerContext() : null;
-  if (button.closest("#gallery-rerun-dialog") && !sourcePickerContext) return;
+  if (!dialog || dialog.open || returnFocus?.disabled || !state.activeSourceKey) return false;
+  sourcePickerContext = context;
   const sources = sourcesForPicker();
-  const activeKey = sourcePickerContext?.sourceKey || state.activeSourceKey;
-  sourcePickerReturnFocus = button;
+  const activeKey = context?.sourceKey || state.activeSourceKey;
+  sourcePickerReturnFocus = returnFocus;
   state.sourcePickerDraft = {
     sourceKey: activeKey,
     modelSelectionsBySource: Object.fromEntries(
       sources.map((source) => [
         sourceKey(source),
-        structuredClone(sourcePickerContext && sourceKey(source) === activeKey ? sourcePickerContext.selections : modelSelectionsForSource(source)),
+        structuredClone(context && sourceKey(source) === activeKey ? context.selections : modelSelectionsForSource(source)),
       ]),
     ),
     checkpointTiers: structuredClone(state.checkpointTiers),
@@ -1224,10 +1272,19 @@ function openSourcePickerDialog(button) {
   ensureSourcePickerDraftPreferences(
     sources.find((source) => sourceKey(source) === activeKey),
   );
+  prepare?.(state.sourcePickerDraft);
   state.sourcePickerDialogOpen = true;
   renderSourcePickerDialog();
   dialog.showModal();
   queueMicrotask(() => focusSourceWorkflowChoice());
+  return true;
+}
+
+function openSourcePickerDialog(button) {
+  if (button.disabled) return;
+  const context = button.closest("#gallery-rerun-dialog") ? promptRerun?.controller.sourcePickerContext() : null;
+  if (button.closest("#gallery-rerun-dialog") && !context) return;
+  openSourcePicker({ returnFocus: button, context });
 }
 
 function renderSourcePickerDialog() {
@@ -1240,6 +1297,7 @@ function renderSourcePickerDialog() {
     modelSelectionsBySource: draft.modelSelectionsBySource,
     checkpointTiers: draft.checkpointTiers,
     searchQuery: draft.searchQuery,
+    notice: draft.notice,
   });
   if (draft.busy) dialog.querySelector(".source-picker-dialog-content")?.setAttribute("inert", "");
   if (draft.busy) dialog.querySelector('[data-action="apply-generation-source-dialog"]')?.setAttribute("disabled", "");
@@ -1520,6 +1578,9 @@ async function applySourcePickerDialog() {
     return;
   }
   const sourceChanged = draft.sourceKey !== state.activeSourceKey;
+  // Read before the close clears the draft: a selection handed to the picker is confirmed once, so
+  // the owner hears what the panel will now run instead of having to notice the panel changed.
+  const handedOver = draft.origin === "selection" ? selectedValues.length : 0;
   for (const source of sources) {
     if (sourcePickerDraftOnlyPreviewed(draft, sourceKey(source))) continue;
     setModelSelectionsForSource(
@@ -1530,6 +1591,14 @@ async function applySourcePickerDialog() {
   closeSourcePickerDialog("apply", { flushDeferredUpdates: false });
   state.serverFieldErrors = {};
   state.formError = null;
+  if (handedOver) {
+    toast(
+      handedOver === 1
+        ? "The panel will now generate with the checkpoint your selection made."
+        : `The panel will now generate with the ${handedOver} checkpoints your selection made.`,
+      "success",
+    );
+  }
   if (sourceChanged) {
     // The draft already carried (and possibly edited) this workflow's checkpoints.
     await selectSource(draft.sourceKey, { summary: selectedSource, carryModelSelections: false });

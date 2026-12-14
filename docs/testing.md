@@ -135,6 +135,21 @@ mixed folder/image copy, bulk move, and bulk delete, verifying that deleting cop
 the originals and their image files. Backend gallery-selection integration tests cover ownership,
 overlapping subtrees, independent artifacts and recall, copy rollback, and folder depth limits.
 
+`frontend/e2e/gallery-checkpoint-selection.spec.mjs` covers handing a selection's checkpoints to
+the generation panel: two images made by different workflows with one shared checkpoint identity
+check the panel's workflow's own choice of it while its previous choice goes unchecked, the picker's
+status line names the model that workflow does not offer and the image that recorded no checkpoint,
+Cancel leaves the panel and the selection untouched, Apply writes exactly that workflow's stored
+selection while the ranks, the other workflow's selection, and the panel's current value follow the
+hand-over, a selection the workflow cannot answer is reported without opening the picker, and a
+folder-only selection disables the tool. `frontend/test/gallery-checkpoints.test.mjs` covers the
+identity match itself — across workflows, deduplicated when two choices carry one identity, immune
+to a relabelled choice, and never guessed from a workflow name or an image with no recorded
+identity — together with the report's name cap and its notice and summary sentences.
+`frontend/test/gallery-selection.test.mjs` covers the tool's enabled/disabled states and the reason
+it names, and `frontend/test/render.test.mjs` covers the picker's status line as escaped,
+optional markup.
+
 Prompt Re-run is covered at every layer. `backend/tests/unit/test_prompt_rerun.py` covers prompt
 planning (oldest first, blank prompts skipped, exact-text deduplication), original resolution and
 seed extraction, step/range fallback, prompt-then-variant-then-repeat expansion, and the 1024-item

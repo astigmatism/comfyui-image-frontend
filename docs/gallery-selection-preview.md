@@ -85,12 +85,13 @@ selected or while a Favorites or rank filter hides folder tiles.
 
 1. Hover an image or folder and click the checkbox in its lower-right toolkit. It appears
    with the existing tools after the hover delay (or keyboard focus). Touch screens keep the
-   existing toolkit available. Selection reveals checkboxes on every card. A small count and six
+   existing toolkit available. Selection reveals checkboxes on every card. A small count and a row of
    outlined icons replace the collection breadcrumb in the title bar, which wraps when needed; Favorites,
    gallery scale, activity and account controls stay available. On narrow screens, selection actions
    use the second title-bar row and the other controls share the first row with the panel toggle.
-   The icons select loaded items, add Favorites, download a ZIP, open Move / Copy, open Delete,
-   and clear the selection. Hover for their labels. The toolbar
+   The icons select loaded items, add Favorites, mark folders for review, download a ZIP, send checked
+   cards to ComfyUI, re-run the selected prompts, hand the selection's checkpoints to the generation
+   panel, open Move / Copy, open Delete, and clear the selection. Hover for their labels. The toolbar
    fades and slides in over 190ms on the first selection, respecting reduced-motion preferences.
 2. Click more cards, Shift-click a range, or use **Select loaded** / Cmd/Ctrl+A. Newly arriving
    cards remain unselected. **Clear selection** (the × icon), Escape, or deselecting the last item exits
@@ -120,6 +121,19 @@ selected or while a Favorites or rank filter hides folder tiles.
    staging filesystem, is refused up front with the size it needs instead of failing part-way
    through. A missing or pruned image file is skipped rather than failing the whole archive, and an
    archive abandoned by a disconnected client is reclaimed on the next startup.
+7. Choose **Use these checkpoints** (the chip icon) to hand the selection's models to the generation
+   panel. The source picker opens with exactly the checkpoints those images were made with checked —
+   matched by the shared checkpoint identity, so a model a different workflow offered it still checks
+   where the panel's workflow offers it — and every other checkpoint unchecked, including whatever the
+   panel was set to run before. A line under **Checkpoints** says how many were checked, how many that
+   replaced, which of the selection's models this workflow does not offer, and how many selected images
+   recorded no checkpoint at all. **Cancel** leaves the panel and the selection exactly as they were;
+   **Apply** makes the panel generate with those checkpoints and nothing else changes — your ranks,
+   quantity, and the other workflows' selections stay put. The tool needs image cards: a folder tile
+   carries a count, not a model, and with no generation source chosen or a workflow that offers no
+   checkpoint choices the tooltip says which of those is true. When the panel's workflow offers none
+   of the selection's models, the tool reports them by name instead of opening a picker with nothing
+   to confirm.
 
 Blue checks and outlines identify selected cards; existing gold favorite indicators remain
 distinct. In the By Prompt view, **Select loaded** applies to loaded cards, while **Select group** includes

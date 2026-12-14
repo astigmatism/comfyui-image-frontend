@@ -70,6 +70,81 @@ export function checkpointSelectionScope(state, key) {
   return { ...galleryViewScope(state), checkpoint_key: key };
 }
 
+// The selection's own question, answered the same way a section answers it: which checkpoints did
+// these images run on? A selection can hold images from several workflows, and a workflow only offers
+// its own checkpoint choices, so the match is made on the shared identity the images recorded — never
+// on a label or a workflow name, which are local to one workflow and may be renamed. What the
+// workflow does not offer is reported by name rather than answered with a substitute, and an image
+// that recorded no identity is counted instead of guessed at.
+const pluralOf = (count, word) => `${count} ${word}${count === 1 ? "" : "s"}`;
+const REPORTED_NAMES = 5;
+
+const quotedNames = (labels) => {
+  const shown = labels.slice(0, REPORTED_NAMES).map((label) => `“${label}”`);
+  const rest = labels.length - shown.length;
+  return `${shown.join(", ")}${rest > 0 ? `${shown.length ? ", " : ""}and ${rest} more` : ""}`;
+};
+
+export function checkpointSelectionReport(generations, selector) {
+  // Newest first, so a model this workflow does offer is named the way its newest image names it —
+  // the same rule a By Checkpoint section header follows.
+  const cards = sortGenerationsNewestFirst(Array.isArray(generations) ? generations : []);
+  const identities = new Map();
+  let unkeyed = 0;
+  for (const generation of cards) {
+    const identity = String(generation?.checkpoint_id || "");
+    if (!identity) { unkeyed += 1; continue; }
+    const known = identities.get(identity);
+    if (known) known.labels.push(String(generation?.checkpoint_label || "").trim());
+    else identities.set(identity, { identity, labels: [String(generation?.checkpoint_label || "").trim()] });
+  }
+  const choices = Array.isArray(selector?.choices) ? selector.choices : [];
+  const byIdentity = new Map();
+  for (const choice of choices) {
+    const identity = typeof choice?.checkpoint_id === "string" ? choice.checkpoint_id : "";
+    if (identity && !byIdentity.has(identity)) byIdentity.set(identity, choice.value);
+  }
+  const values = [];
+  const matchedIdentities = new Set();
+  const unmatched = [];
+  for (const { identity, labels } of identities.values()) {
+    const value = byIdentity.get(identity);
+    if (value && !values.includes(value)) { values.push(value); matchedIdentities.add(identity); }
+    else if (!value) unmatched.push({ identity, label: labels.find(Boolean) || "Unnamed checkpoint" });
+  }
+  return {
+    total: cards.length,
+    identities: [...identities.keys()],
+    values,
+    unmatched,
+    unkeyed,
+    matchedCards: cards.filter((generation) => matchedIdentities.has(String(generation?.checkpoint_id || ""))).length,
+  };
+}
+
+// What the picker says about a selection it was handed: which checkpoints are now checked, how many
+// they replaced, and — the part no other control can say — which of the selection's models this
+// workflow does not offer, plus any image that recorded none.
+export function checkpointSelectionNotice(report, workflow, previousCount) {
+  const notice = `Pre-checked the ${pluralOf(report.values.length, "checkpoint")} that made ${report.matchedCards} of your ${pluralOf(report.total, "selected image")}, replacing the ${pluralOf(previousCount, "checkpoint")} this workflow was set to run.`;
+  const missing = report.unmatched.length
+    ? ` ${workflow} does not offer ${report.unmatched.length} of them: ${quotedNames(report.unmatched.map((item) => item.label))}.`
+    : "";
+  const unkeyed = report.unkeyed
+    ? ` ${pluralOf(report.unkeyed, "selected image")} recorded no checkpoint.`
+    : "";
+  return `${notice}${missing}${unkeyed}`;
+}
+
+// Nothing matched, so there is no draft worth opening: the report is the whole answer.
+export function checkpointSelectionSummary(report, workflow) {
+  if (!report.total) return "Select image cards to check the checkpoints that made them.";
+  if (!report.identities.length) {
+    return `Your ${pluralOf(report.total, "selected image")} recorded no checkpoint, so there is nothing to check.`;
+  }
+  return `${workflow} does not offer the ${pluralOf(report.unmatched.length, "checkpoint")} your ${pluralOf(report.total, "selected image")} used: ${quotedNames(report.unmatched.map((item) => item.label))}. Its checkpoint choice is unchanged.`;
+}
+
 // Per-checkpoint counts come from one aggregate over the same membership the page itself pages, on
 // the same triggers as the prompt-group lookup. A failure never hides or invents a section: the
 // header simply claims nothing beyond the cards that are loaded.

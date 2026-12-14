@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { deleteSelectionMarkup, selectionPlan, transferDialogMarkup } from "../src/gallery-selection.mjs";
+import { checkpointsToolState, deleteSelectionMarkup, selectionPlan, transferDialogMarkup } from "../src/gallery-selection.mjs";
 import { galleryCardMarkup, collectionTileMarkup } from "../src/render.mjs";
 
 const collections = [
@@ -107,4 +107,23 @@ test("image and folder cards keep a selection control and individual delete, wit
   }
   assert.match(imageCard, /data-action="delete-generation"/);
   assert.match(folderCard, /data-action="delete-collection"/);
+});
+
+test("the checkpoint tool reads image cards, and says why it cannot when it cannot", () => {
+  const images = selectionPlan(new Set(["generation:outside"]), { collections, generations });
+  const foldersOnly = selectionPlan(new Set(["collection:other"]), { collections, generations });
+  const mixed = selectionPlan(new Set(["collection:other", "generation:outside"]), { collections, generations });
+
+  // A folder tile carries a count and previews, not the model that made its images.
+  assert.deepEqual(checkpointsToolState(foldersOnly), { disabled: true, title: "Select image cards to check the checkpoints that made them" });
+  const enabled = checkpointsToolState(images);
+  assert.equal(enabled.disabled, false);
+  assert.equal(enabled.title, "Check the checkpoints that made the 1 selected image");
+  assert.equal(checkpointsToolState(mixed).title, "Check the checkpoints that made the 1 selected image — folder tiles carry no checkpoint of their own");
+
+  // The application names the reason: no source chosen, or a workflow with no checkpoint choices.
+  assert.equal(checkpointsToolState(images, "Choose a generation source in the control panel first.").disabled, true);
+  assert.equal(checkpointsToolState(images, "This workflow offers no checkpoint choices.").title, "This workflow offers no checkpoint choices.");
+  assert.equal(checkpointsToolState(foldersOnly, "This workflow offers no checkpoint choices.").title, "Select image cards to check the checkpoints that made them");
+  assert.equal(checkpointsToolState(images, null, true).title, "Wait for the current operation to finish");
 });

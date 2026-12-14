@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { checkpointGroupKey, checkpointGroupLabel, checkpointGroupsMarkup, checkpointInventoryUrl, checkpointRuns, checkpointSelectionScope } from "../src/gallery-checkpoints.mjs";
+import { checkpointGroupKey, checkpointGroupLabel, checkpointGroupsMarkup, checkpointInventoryUrl, checkpointRuns, checkpointSelectionNotice, checkpointSelectionReport, checkpointSelectionScope, checkpointSelectionSummary } from "../src/gallery-checkpoints.mjs";
 import { galleryMarkup } from "../src/render.mjs";
 
 const card = (id, checkpointId, label, acceptedAt, workflow = "Moody Krea2 v1") => ({
@@ -154,4 +154,99 @@ test("one checkpoint's requests name it beside the view's own filters", () => {
     unfavorited_only: true,
     checkpoint_key: FIRST,
   });
+});
+
+const selectorFor = (choices) => ({ parameter_id: "checkpoint", label: "Checkpoint", default: choices[0]?.value, choices });
+
+test("a selection's checkpoints are matched by identity, across the workflows that offered them", () => {
+  // The images were made by two workflows; the panel's workflow offers one of those models under a
+  // choice of its own. The identity is what survives a workflow switch, so it is what matches.
+  const report = checkpointSelectionReport(
+    [
+      card("new", FIRST, "Realism V2.5 (NVFP4)", "2026-09-05T00:00:00Z", "Portrait v2"),
+      card("old", FIRST, "Realism V2.5", "2026-09-01T00:00:00Z", "Portrait v3"),
+      card("elsewhere", SECOND, "Utopic World V4.0", "2026-09-03T00:00:00Z", "Moody Krea2 v1"),
+    ],
+    selectorFor([
+      { value: "other-model", label: "Something else", checkpoint_id: `cp1_${"c".repeat(64)}` },
+      { value: "realism", label: "Realism V2.5", checkpoint_id: FIRST },
+    ]),
+  );
+  assert.deepEqual(report.values, ["realism"]);
+  assert.equal(report.matchedCards, 2);
+  assert.equal(report.unkeyed, 0);
+  // The model the workflow does not offer is named by the newest image that used it, and the
+  // relabelled duplicate of a matched model is never reported as missing.
+  assert.deepEqual(report.unmatched, [{ identity: SECOND, label: "Utopic World V4.0" }]);
+  assert.equal(report.total, 3);
+});
+
+test("two choices of one workflow carrying one identity check once", () => {
+  const report = checkpointSelectionReport([card("one", FIRST, "Realism V2.5", "2026-09-02T00:00:00Z")], selectorFor([
+    { value: "first", label: "Realism V2.5", checkpoint_id: FIRST },
+    { value: "second", label: "Realism V2.5 (republished)", checkpoint_id: FIRST },
+  ]));
+  assert.deepEqual(report.values, ["first"]);
+  assert.deepEqual(report.unmatched, []);
+});
+
+test("a label change never moves a selection's checkpoint, and an unnamed one is still named", () => {
+  const report = checkpointSelectionReport(
+    [card("new", SECOND, "", "2026-09-02T00:00:00Z"), card("old", SECOND, "Utopic World V4.0", "2026-09-01T00:00:00Z")],
+    selectorFor([{ value: "utopic", label: "Utopic", checkpoint_id: SECOND }]),
+  );
+  assert.deepEqual(report.values, ["utopic"]);
+  assert.deepEqual(report.unmatched, []);
+  const missing = checkpointSelectionReport([card("one", SECOND, "", "2026-09-02T00:00:00Z")], selectorFor([]));
+  assert.deepEqual(missing.unmatched, [{ identity: SECOND, label: "Unnamed checkpoint" }]);
+});
+
+test("an image that recorded no checkpoint is counted, never guessed at", () => {
+  const offered = selectorFor([{ value: "realism", label: "Realism V2.5", checkpoint_id: FIRST }]);
+  const report = checkpointSelectionReport(
+    [card("keyed", FIRST, "Realism V2.5", "2026-09-02T00:00:00Z"), card("legacy", "", "", "2026-09-01T00:00:00Z"), card("older", "", "", "2026-08-30T00:00:00Z")],
+    offered,
+  );
+  assert.deepEqual(report.values, ["realism"]);
+  assert.equal(report.unkeyed, 2);
+  assert.equal(report.matchedCards, 1);
+  // The same selection against a workflow that offers none of it: the report is the whole answer.
+  const unoffered = checkpointSelectionReport(
+    [card("keyed", FIRST, "Realism V2.5", "2026-09-02T00:00:00Z"), card("legacy", "", "", "2026-09-01T00:00:00Z")],
+    selectorFor([{ value: "utopic", label: "Utopic World V4.0", checkpoint_id: SECOND }]),
+  );
+  assert.deepEqual(unoffered.values, []);
+  assert.equal(checkpointSelectionSummary(unoffered, "Portrait v3"), "Portrait v3 does not offer the 1 checkpoint your 2 selected images used: “Realism V2.5”. Its checkpoint choice is unchanged.");
+  const allLegacy = checkpointSelectionReport([card("legacy", "", "", "2026-09-01T00:00:00Z")], offered);
+  assert.equal(checkpointSelectionSummary(allLegacy, "Portrait v3"), "Your 1 selected image recorded no checkpoint, so there is nothing to check.");
+});
+
+test("the picker's notice says what it checked, what it replaced, and what is missing", () => {
+  const report = checkpointSelectionReport(
+    [
+      card("one", FIRST, "Realism V2.5", "2026-09-05T00:00:00Z"),
+      card("two", SECOND, "Utopic World V4.0", "2026-09-04T00:00:00Z"),
+      card("three", "", "", "2026-09-03T00:00:00Z"),
+    ],
+    selectorFor([{ value: "realism", label: "Realism V2.5", checkpoint_id: FIRST }]),
+  );
+  assert.equal(
+    checkpointSelectionNotice(report, "Portrait v3", 4),
+    "Pre-checked the 1 checkpoint that made 1 of your 3 selected images, replacing the 4 checkpoints this workflow was set to run. Portrait v3 does not offer 1 of them: “Utopic World V4.0”. 1 selected image recorded no checkpoint.",
+  );
+  const complete = checkpointSelectionReport([card("one", FIRST, "Realism V2.5", "2026-09-05T00:00:00Z")], selectorFor([{ value: "realism", label: "Realism V2.5", checkpoint_id: FIRST }]));
+  assert.equal(
+    checkpointSelectionNotice(complete, "Portrait v3", 0),
+    "Pre-checked the 1 checkpoint that made 1 of your 1 selected image, replacing the 0 checkpoints this workflow was set to run.",
+  );
+});
+
+test("a long list of missing models is capped, and says how many were left out", () => {
+  const choices = Array.from({ length: 6 }, (_, index) => ({ value: `kept-${index}`, label: `Kept ${index}`, checkpoint_id: `cp1_${index.toString(16).padStart(64, "0")}` }));
+  const selected = Array.from({ length: 8 }, (_, index) => card(`g${index}`, `cp1_${(index + 10).toString(16).padStart(64, "0")}`, `Missing ${index}`, `2026-09-${String(20 - index).padStart(2, "0")}T00:00:00Z`));
+  const report = checkpointSelectionReport(selected, selectorFor(choices));
+  assert.deepEqual(report.values, []);
+  const summary = checkpointSelectionSummary(report, "Portrait v3");
+  assert.ok(summary.includes("“Missing 0”, “Missing 1”, “Missing 2”, “Missing 3”, “Missing 4”, and 3 more"), summary);
+  assert.ok(summary.startsWith("Portrait v3 does not offer the 8 checkpoints your 8 selected images used:"), summary);
 });

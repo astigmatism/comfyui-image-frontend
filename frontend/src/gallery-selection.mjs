@@ -93,7 +93,21 @@ export function rerunToolState(plan, blockedReason = null, busy = false) {
   return { disabled: false, title: "Re-run the selected prompts with new settings" };
 }
 
-export function bindGallerySelection(root, { getState, refresh, notify, openRerun = null, rerunBlocked = () => null }) {
+// Handing a selection's checkpoints to the generation panel needs image cards: a folder tile carries
+// a count and previews, not the model that made its images, so a folder-only selection has nothing
+// to read. The application names the reason this tool cannot run — no source chosen, or a workflow
+// that offers no checkpoint choices — the same way Prompt Re-run's tool does.
+export function checkpointsToolState(plan, blockedReason = null, busy = false) {
+  if (busy) return { disabled: true, title: "Wait for the current operation to finish" };
+  if (!plan.cards.length) return { disabled: true, title: "Select image cards to check the checkpoints that made them" };
+  if (blockedReason) return { disabled: true, title: blockedReason };
+  return {
+    disabled: false,
+    title: `Check the checkpoints that made the ${plural(plan.cards.length, "selected image")}${plan.folders.length ? " — folder tiles carry no checkpoint of their own" : ""}`,
+  };
+}
+
+export function bindGallerySelection(root, { getState, refresh, notify, openRerun = null, rerunBlocked = () => null, openCheckpoints = null, checkpointsBlocked = () => null }) {
   let selected = new Set();
   let selecting = false;
   let anchor = null;
@@ -328,6 +342,7 @@ export function bindGallerySelection(root, { getState, refresh, notify, openReru
         <button type="button" class="button low selection-tool" data-bulk-action="download" aria-label="Download selection" title="Download all available images, including folder contents, as a ZIP"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 3v12m-4-4 4 4 4-4M4 16v5h16v-5" /></svg></button>
         <button type="button" class="button low selection-tool" data-bulk-action="push-comfyui" aria-label="Send to ComfyUI" title="Copy the selected images into the ComfyUI input folder, where a workflow's file input can pick them up">${icon("push")}</button>
         ${openRerun ? '<button type="button" class="button low selection-tool" data-bulk-action="rerun" aria-label="Prompt Re-run…"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M20 11a8 8 0 1 0-2.3 5.7" /><path d="M20 4v7h-7" /><path d="m10 9 5 3-5 3Z" /></svg></button>' : ""}
+        ${openCheckpoints ? `<button type="button" class="button low selection-tool" data-bulk-action="checkpoints" aria-label="Use these checkpoints" title="Check the checkpoints that made the selected images">${icon("checkpoints")}</button>` : ""}
         <button type="button" class="button low selection-tool" data-bulk-action="transfer" aria-label="Move / Copy…" title="Move or copy selected items"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M3 7h7l2 2h9v11H3Z" /><path d="M13 17v-5m-3 3 3-3 3 3" /></svg></button>
         <button type="button" class="button low selection-tool" data-bulk-action="delete" aria-label="Delete…" title="Delete selected items"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M4 7h16M9 7V4h6v3m3 0-1 13H7L6 7m4 4v5m4-5v5" /></svg></button>
         <button type="button" class="button low selection-tool" data-bulk-action="clear" aria-label="Clear selection" title="Clear selection (Esc)"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="m6 6 12 12M6 18 18 6" /></svg></button>`;
@@ -381,6 +396,10 @@ export function bindGallerySelection(root, { getState, refresh, notify, openReru
     if (openRerun) {
       const tool = rerunToolState(plan, rerunBlocked(), busy);
       button("rerun", tool.disabled, tool.title);
+    }
+    if (openCheckpoints) {
+      const tool = checkpointsToolState(plan, checkpointsBlocked(), busy);
+      button("checkpoints", tool.disabled, tool.title);
     }
     button("transfer", !plan.count || busy, tools.move ? "Move or copy selected items" : "Copy selected items to one of your collections", tools.move ? "Move / Copy…" : "Copy…");
     button("delete", !plan.count || busy);
@@ -642,6 +661,14 @@ export function bindGallerySelection(root, { getState, refresh, notify, openReru
       openRerun({ plan, body: scope
         ? { generation_ids: plan.generation_ids, collection_ids: [], demo_reel: scope }
         : requestBody(plan) });
+    }
+    else if (action === "checkpoints") {
+      const plan = selectionPlan(selected, selectionState());
+      if (!openCheckpoints || checkpointsToolState(plan, checkpointsBlocked(), busy).disabled) return;
+      returnFocusKey = "checkpoints";
+      // The picker is handed the images, never the other way round: it opens as a draft the owner
+      // confirms, so the gallery selection and every panel setting stay theirs to change.
+      openCheckpoints(plan, root.querySelector('#gallery-selection-toolbar [data-bulk-action="checkpoints"]'));
     }
     else if (action === "review") void performBulkReview();
     else if (action === "favorite" || action === "download" || action === "push-comfyui") void performToolbarAction(action);
