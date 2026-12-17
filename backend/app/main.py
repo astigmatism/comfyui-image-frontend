@@ -28,6 +28,7 @@ from .api import (
     admin,
     auth,
     auto_generation,
+    checkpoint_tags,
     collections,
     comfyui_instances,
     demo_reels,
@@ -502,6 +503,7 @@ def create_app(
     app.include_router(lora_images.router)
     app.include_router(lora_groups.router)
     app.include_router(lora_images.library_router)
+    app.include_router(checkpoint_tags.router)
     app.include_router(uploads.router)
     app.include_router(prompt_assistant.router)
     app.include_router(prompt_generation.router)

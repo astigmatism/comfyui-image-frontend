@@ -277,6 +277,10 @@ Migration `f3b7d9a1c602_lora_group_order.py` adds `group_order_json` to the libr
 
 Migration `e8c6a4b2d901_lora_groups.py` adds `lora_grouping_revisions` (one optimistic edit revision per model-family library), `lora_groups` (names unique after trimming and case folding within a family), and `lora_group_memberships`. A membership's composite primary key `(library_key, lora_identity)` enforces one group per LoRA in that family. Its composite foreign key keeps the group in the same family and cascades membership deletion when a group is deleted. Missing membership means the virtual, permanent Uncategorized group, so legacy catalogs need no backfill and discovery remains read-only. A completed LoRA removal prunes its memberships. These tables contain presentation metadata only; executable catalogs and generation settings retain their existing storage and contracts.
 
+## Shared checkpoint tags
+
+Migration `a3c7e9b1d542_checkpoint_tags.py` adds `checkpoint_tag_revisions` (one global optimistic edit revision), `checkpoint_tags` (names unique after trimming and case folding), and `checkpoint_tag_memberships` (a composite primary key of `(tag_id, checkpoint_identity)` whose foreign key cascades membership deletion when a tag is deleted). A membership's `checkpoint_identity` is the same opaque `cp1_` identity the generation history records, so a tag follows a model into every workflow that offers it and no row is needed for a choice that recorded no identity. The vocabulary is exactly the tags in use: untagging a checkpoint's last member deletes the tag, while a tag created empty keeps its row until it is filled or deleted. Every write carries the revision and is rejected with a conflict when it is stale, so two browsers cannot lose each other's edits. These tables contain presentation metadata only; executable catalogs and generation settings retain their existing storage and contracts.
+
 ## Demo Reels
 
 Migration `c43d89e12a70` adds `users.is_system` and the Demo Reel configuration,

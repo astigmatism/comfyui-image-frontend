@@ -150,6 +150,16 @@ identity — together with the report's name cap and its notice and summary sent
 it names, and `frontend/test/render.test.mjs` covers the picker's status line as escaped,
 optional markup.
 
+Household-shared checkpoint tags are covered at every layer too.
+`backend/tests/integration/test_checkpoint_tags.py` covers the vocabulary's name validation and
+case-insensitive uniqueness, membership replacement, the pruning of a tag that loses its last
+member, revision conflicts, and cascade deletion. `frontend/test/checkpoint-tags.test.mjs` covers
+the same rules client-side — clamping a malformed grouping, sidebar counts, and local membership
+edits — and `frontend/e2e/checkpoint-tags.spec.mjs` walks the whole journey: the tag editor
+composes and removes tags on checkpoint cards, the sidebar separates the tier board by tag and
+falls back to All checkpoints when its tag is pruned, a selection survives the sidebar switch, and
+the vocabulary survives a reload because the server owns it.
+
 Prompt Re-run is covered at every layer. `backend/tests/unit/test_prompt_rerun.py` covers prompt
 planning (oldest first, blank prompts skipped, exact-text deduplication), original resolution and
 seed extraction, step/range fallback, prompt-then-variant-then-repeat expansion, and the 1024-item

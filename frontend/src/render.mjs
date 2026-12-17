@@ -2,6 +2,13 @@ import { promptRuntimeError } from "./prompt-routing.mjs";
 import { icon } from "./icons.mjs";
 import { promptGroupsMarkup } from "./gallery-groups.mjs";
 import { checkpointGroupsMarkup } from "./gallery-checkpoints.mjs";
+import {
+  ALL_CHECKPOINTS,
+  matchesSidebarTag,
+  sidebarEntries,
+  tagAccent,
+  tagsForIdentity,
+} from "./checkpoint-tags.mjs";
 import { checkpointRankFilterMarkup, classicGalleryHeaderMarkup, favoritesFilterPresentation, favoritesMode, galleryLayoutMarkup, reviewFilterPresentation, RANK_FILTER_CONTROLS_VISIBLE } from "./gallery-view.mjs";
 import { loraStackMarkup } from "./lora-stack.mjs";
 import { checkIsActive, expectationCheckBusy, expectationPanelPresentation, expectationPipeline, expectationStatusMarkup, expectationsMarkup } from "./expectation-check.mjs";
@@ -364,6 +371,9 @@ export function sourcePickerDialogMarkup(
     checkpointTiers = {},
     searchQuery = "",
     notice = "",
+    checkpointTags = { revision: 0, tags: [] },
+    sidebarTag = ALL_CHECKPOINTS,
+    tagPopoverValue = null,
   } = {},
 ) {
   const availableSources = (Array.isArray(sources) ? sources : []).filter(
@@ -399,6 +409,9 @@ export function sourcePickerDialogMarkup(
   const choiceByValue = new Map(choices.map((choice) => [choice.value, choice]));
   const query = String(searchQuery || "").trim().toLocaleLowerCase();
   const rankedSources = orderWorkflowsByCapability(availableSources);
+  // The tag sidebar appears only once the household vocabulary is non-empty; until
+  // then the picker is exactly the shipped single-pane tier board.
+  const sidebarVisible = Boolean(selector) && (checkpointTags?.tags ?? []).length > 0;
   const tierMarkup = selector
     ? CHECKPOINT_TIER_DEFINITIONS.map((tier) =>
         checkpointTierMarkup({
@@ -409,10 +422,20 @@ export function sourcePickerDialogMarkup(
           sourceKey: activeSourceKey,
           parameterId: selector.parameter_id,
           query,
+          checkpointTags,
+          sidebarTag: sidebarVisible ? sidebarTag : ALL_CHECKPOINTS,
+          tagPopoverValue,
         }),
       ).join("")
     : '<div class="checkpoint-picker-empty">This workflow has no checkpoint choices.</div>';
+  const boardMarkup = `<div class="checkpoint-tier-board" data-checkpoint-tier-board>${tierMarkup}</div>`;
+  const bodyMarkup = sidebarVisible
+    ? `<div class="checkpoint-tag-layout">${checkpointTagSidebarMarkup(choices, checkpointTags, sidebarTag)}${boardMarkup}</div>`
+    : boardMarkup;
   const applyDisabled = !activeSource || (Boolean(selector) && selectedCount === 0);
+  const hint = sidebarVisible
+    ? "Pick a tag to see only its checkpoints. Dragging still ranks models within tiers."
+    : "Drag checkpoints between tiers. New checkpoints start at C.";
   const summary = selector
     ? `${selectedCount} checkpoint${selectedCount === 1 ? "" : "s"} selected · ${selectedCount} generation${selectedCount === 1 ? "" : "s"} will be queued`
     : "This workflow will queue one generation.";
@@ -427,7 +450,7 @@ export function sourcePickerDialogMarkup(
         <div class="source-workflow-row" role="radiogroup" aria-labelledby="source-workflow-label">${sourceWorkflowRowMarkup(rankedSources, activeSourceKey)}</div>
       </div>
       <div class="checkpoint-picker-heading">
-        <div><span><h3>Checkpoints</h3><small data-source-selection-count>${escapeHtml(`${selectedCount} of ${totalCount} selected`)}</small></span><p>Drag checkpoints between tiers. New checkpoints start at C.</p>${/* A selection handed to the picker says what it did and what the
+        <div><span><h3>Checkpoints</h3><small data-source-selection-count>${escapeHtml(`${selectedCount} of ${totalCount} selected`)}</small></span><p>${escapeHtml(hint)}</p>${/* A selection handed to the picker says what it did and what the
            workflow could not offer. It sits with the counts it describes, and is a status rather
            than an alert: the draft is editable and still cancellable. */ ""}${notice ? `<p class="source-picker-notice" role="status">${escapeHtml(notice)}</p>` : ""}</div>
         <div class="checkpoint-picker-tools">
@@ -436,7 +459,7 @@ export function sourcePickerDialogMarkup(
           <button type="button" class="button low" data-action="clear-all-checkpoints" ${!selectedCount ? "disabled" : ""}>Clear all</button>
         </div>
       </div>
-      <div class="checkpoint-tier-board" data-checkpoint-tier-board>${tierMarkup}</div>
+      ${bodyMarkup}
     </div>
     <footer class="dialog-actions">
       <p class="source-picker-summary">${escapeHtml(summary)}</p>
@@ -454,11 +477,14 @@ function checkpointTierMarkup({
   sourceKey: activeSourceKey,
   parameterId,
   query,
+  checkpointTags = { revision: 0, tags: [] },
+  sidebarTag = ALL_CHECKPOINTS,
+  tagPopoverValue = null,
 }) {
   const choices = values.map((value) => choiceByValue.get(value)).filter(Boolean);
   const visibleChoices = choices.filter((choice) => {
-    if (!query) return true;
-    return `${choice.label} ${choice.value}`.toLocaleLowerCase().includes(query);
+    if (query && !`${choice.label} ${choice.value}`.toLocaleLowerCase().includes(query)) return false;
+    return matchesSidebarTag(choice, checkpointTags, sidebarTag);
   });
   const selectedCount = choices.filter((choice) => selectedValues.has(choice.value)).length;
   const allSelected = choices.length > 0 && selectedCount === choices.length;
@@ -473,6 +499,8 @@ function checkpointTierMarkup({
         parameterId,
         tierId: tier.id,
         reorderDisabled: Boolean(query),
+        checkpointTags,
+        tagPopoverOpen: tagPopoverValue === choice.value,
       }),
     )
     .join("");
@@ -498,15 +526,73 @@ function checkpointCardMarkup({
   parameterId,
   tierId,
   reorderDisabled,
+  checkpointTags = { revision: 0, tags: [] },
+  tagPopoverOpen = false,
 }) {
   const presentation = checkpointChoicePresentation(choice);
   const dragTitle = reorderDisabled
     ? "Clear search to reorder checkpoints"
     : `Move ${choice.label}: drag, or use Alt+Up/Down to change tier and Alt+Left/Right to reorder`;
+  // Only a choice with a shared checkpoint identity can carry tags; the same rule
+  // the tiers use, so an unresolved choice stays exactly as shipped.
+  const taggable = typeof choice.checkpoint_id === "string" && /^cp1_[0-9a-f]{64}$/.test(choice.checkpoint_id);
+  const tags = taggable ? tagsForIdentity(checkpointTags, choice.checkpoint_id) : [];
+  const tagRow = taggable
+    ? `<div class="checkpoint-card-tags">${tags
+        .map(
+          (tag) =>
+            `<button type="button" class="checkpoint-tag-chip" style="--tag-accent: ${tagAccent(tag)}" data-action="edit-tags" data-checkpoint-value="${escapeHtml(choice.value)}" title="Edit the tags of ${escapeHtml(choice.label)}">${escapeHtml(tag)}</button>`,
+        )
+        .join("")}<button type="button" class="checkpoint-tag-add" data-action="edit-tags" data-checkpoint-value="${escapeHtml(choice.value)}" aria-label="Edit the tags of ${escapeHtml(choice.label)}" title="Edit tags">+</button></div>`
+    : "";
+  const popover = taggable && tagPopoverOpen ? checkpointTagEditorMarkup(choice, checkpointTags) : "";
   return `<article class="checkpoint-card${selected ? " is-selected" : ""}" data-checkpoint-card data-checkpoint-value="${escapeHtml(choice.value)}" role="listitem">
     <button type="button" class="checkpoint-drag-handle" data-checkpoint-drag-handle aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown Alt+ArrowLeft Alt+ArrowRight" data-checkpoint-source-key="${escapeHtml(activeSourceKey)}" data-checkpoint-parameter-id="${escapeHtml(parameterId)}" data-checkpoint-tier-id="${escapeHtml(tierId)}" data-checkpoint-value="${escapeHtml(choice.value)}" draggable="${reorderDisabled ? "false" : "true"}" aria-label="${escapeHtml(dragTitle)}" title="${escapeHtml(dragTitle)}" ${reorderDisabled ? "disabled" : ""}><span aria-hidden="true"></span></button>
-    <label class="checkpoint-choice-body"><input type="checkbox" data-source-model-choice data-source-model-source-key="${escapeHtml(activeSourceKey)}" data-source-model-parameter-id="${escapeHtml(parameterId)}" data-source-model-value="${escapeHtml(choice.value)}" aria-label="${escapeHtml(choice.label)}" ${selected ? "checked" : ""} /><span aria-hidden="true"></span><strong title="${escapeHtml(choice.label)}">${escapeHtml(presentation.label)}</strong>${presentation.badge ? `<small>${escapeHtml(presentation.badge)}</small>` : ""}</label>
+    <div class="checkpoint-card-main">
+      <label class="checkpoint-choice-body"><input type="checkbox" data-source-model-choice data-source-model-source-key="${escapeHtml(activeSourceKey)}" data-source-model-parameter-id="${escapeHtml(parameterId)}" data-source-model-value="${escapeHtml(choice.value)}" aria-label="${escapeHtml(choice.label)}" ${selected ? "checked" : ""} /><span aria-hidden="true"></span><strong title="${escapeHtml(choice.label)}">${escapeHtml(presentation.label)}</strong>${presentation.badge ? `<small>${escapeHtml(presentation.badge)}</small>` : ""}</label>
+      ${tagRow}
+      ${popover}
+    </div>
   </article>`;
+}
+
+// The household tag navigator: every entry with its count over the displayed
+// choices. Selecting one narrows the tier board; All checkpoints restores it.
+function checkpointTagSidebarMarkup(choices, checkpointTags, selection) {
+  const entries = sidebarEntries(choices, checkpointTags);
+  return `<nav class="checkpoint-tag-sidebar" aria-label="Checkpoint tags">${entries
+    .map(
+      (entry) => `<button type="button" class="checkpoint-tag-sidebar-item" style="--tag-accent: ${entry.accent}" data-action="sidebar-tag" data-tag="${escapeHtml(entry.key)}" aria-current="${String(selection === entry.key)}">
+      <span class="checkpoint-tag-sidebar-name">${entry.dot ? `<span class="checkpoint-tag-section-dot" aria-hidden="true"></span>` : ""}${escapeHtml(entry.label)}</span><small>${entry.count}</small>
+    </button>`,
+    )
+    .join("")}</nav>`;
+}
+
+// The tag editor: the household vocabulary as a checklist over this checkpoint,
+// plus the field that creates a tag. Unchecking removes; the hint says both.
+function checkpointTagEditorMarkup(choice, checkpointTags) {
+  const assigned = new Set(tagsForIdentity(checkpointTags, choice.checkpoint_id));
+  const options = (checkpointTags.tags ?? [])
+    .map(
+      (tag) => `<li>
+      <label class="checkpoint-tag-option" style="--tag-accent: ${tagAccent(tag.name)}">
+        <input type="checkbox" data-action="toggle-tag" data-checkpoint-value="${escapeHtml(choice.value)}" data-tag="${escapeHtml(tag.name)}" ${assigned.has(tag.name) ? "checked" : ""} />
+        <span aria-hidden="true"></span><em aria-hidden="true"></em>${escapeHtml(tag.name)}
+      </label>
+    </li>`,
+    )
+    .join("");
+  return `<div class="checkpoint-tag-popover" role="dialog" aria-label="Tags for ${escapeHtml(choice.label)}">
+    <header><strong>Tags</strong><small title="${escapeHtml(choice.label)}">${escapeHtml(choice.label)}</small>
+      <button type="button" class="icon-button" data-action="close-tag-popover" aria-label="Close the tag editor" title="Close"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="m6 6 12 12M18 6 6 18" /></svg></button></header>
+    <ul class="checkpoint-tag-options">${options || '<li class="checkpoint-tag-none">No tags yet — create the first one below.</li>'}</ul>
+    <div class="checkpoint-tag-new" data-action="create-tag" data-checkpoint-value="${escapeHtml(choice.value)}">
+      <input name="tag" maxlength="24" placeholder="New tag…" aria-label="Name of a new tag" autocomplete="off" />
+      <button type="button" class="button low" data-action="create-tag-submit">Add</button>
+    </div>
+    <p class="checkpoint-tag-hint">Uncheck a tag to remove it. Tags are shared across the household and follow this model into every workflow.</p>
+  </div>`;
 }
 
 function checkpointChoicePresentation(choice) {

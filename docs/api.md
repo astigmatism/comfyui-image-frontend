@@ -1002,6 +1002,28 @@ The client resolves the current rank by identity on every appearance, including 
 Picker changes commit on Apply; Cancel discards them. Fullscreen arrows move one grade and
 save immediately, showing saving/saved feedback or rolling back with a Retry action on failure.
 
+## Checkpoint tags
+
+| Method | Route | Purpose |
+|---|---|---|
+| `GET` | `/api/checkpoint-tags` | Read the household tag vocabulary and the checkpoint identities each tag covers |
+| `POST` | `/api/checkpoint-tags` | Create a tag; the body carries the trimmed name and the current revision |
+| `PATCH` | `/api/checkpoint-tags/{tag_id}` | Rename a tag |
+| `DELETE` | `/api/checkpoint-tags/{tag_id}` | Delete a tag together with its memberships |
+| `PUT` | `/api/checkpoint-tags/memberships/{identity}` | Replace one checkpoint identity's tag set; an empty list untags it |
+
+A response is `{ "revision": N, "tags": [{ "id": "...", "name": "...", "identities": ["cp1_..."] }] }`
+ordered alphabetically. Tags are household-shared curation over the same opaque `checkpoint_id`
+the generation history records, so a tag follows a model into every workflow that offers it; a
+choice that recorded no identity carries none. Names are trimmed and unique per household after
+case folding, 1–24 characters. The vocabulary is exactly the tags in use: untagging a checkpoint's
+last member deletes the tag, while a tag created empty keeps its place until it is filled or
+deleted. Every write carries `revision` and returns 409 `checkpoint_tag_conflict` when it is
+stale, so two browsers cannot lose each other's edits; the client rolls its optimistic edit back
+and re-reads on a conflict. Tag writes require a ready authenticated user and CSRF token, and are
+not part of the picker draft: they save when the owner makes them, and cancelling the picker
+leaves them untouched.
+
 ## Authentication and account routes
 
 | Method | Route | Purpose |

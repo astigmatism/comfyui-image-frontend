@@ -22,6 +22,16 @@ import { createAutoGenerationSync } from "./auto-generation-sync.mjs";
 import { automaticPromptUpdate, olderAutomaticProgress } from "./auto-generation-progress.mjs";
 import { bindGalleryGroups } from "./gallery-groups.mjs";
 import { bindGalleryCheckpoints, checkpointSelectionNotice, checkpointSelectionReport, checkpointSelectionSummary } from "./gallery-checkpoints.mjs";
+import {
+  ALL_CHECKPOINTS,
+  UNTAGGED,
+  createCheckpointTag,
+  loadCheckpointTags,
+  normalizeCheckpointTags,
+  setIdentityTags,
+  tagIdsForIdentity,
+  withIdentityTags,
+} from "./checkpoint-tags.mjs";
 import { galleryBrowsingOrder } from "./gallery-order.mjs";
 import { installLoraStackControls, subjectLoraTrigger } from "./lora-stack.mjs";
 import { installLoraManager, loraImagePath } from "./lora-manager.mjs";
@@ -235,6 +245,7 @@ const state = {
   sourcePickerDialogOpen: false,
   sourcePickerDraft: null,
   checkpointTiers: {},
+  checkpointTags: { revision: 0, tags: [] },
   modelSelectionsBySourceRevision: new Map(),
   selectedGenerationTargetCount: 0,
   generationQuantity: MIN_GENERATION_QUANTITY,
@@ -938,7 +949,17 @@ async function handleClick(event) {
     return;
   }
   const target = event.target.closest("[data-action]");
-  if (!target) return;
+  if (!target) {
+    // Clicking anywhere outside the open tag editor closes it, the way any
+    // popover does; the editor itself keeps the field alive.
+    if (
+      state.sourcePickerDraft?.tagPopoverValue &&
+      !event.target.closest(".checkpoint-tag-popover")
+    ) {
+      closeSourcePickerTagPopover();
+    }
+    return;
+  }
   const action = target.dataset.action;
   const rerunEdit = Boolean(target.closest("#gallery-rerun-dialog")) || sourcePickerContext?.owner === "rerun";
   try {
@@ -974,6 +995,10 @@ async function handleClick(event) {
     else if (action === "apply-generation-source-dialog") await applySourcePickerDialog();
     else if (action === "select-all-checkpoints") updateAllSourcePickerCheckpoints(true);
     else if (action === "clear-all-checkpoints") updateAllSourcePickerCheckpoints(false);
+    else if (action === "edit-tags") toggleSourcePickerTagPopover(target.dataset.checkpointValue);
+    else if (action === "close-tag-popover") closeSourcePickerTagPopover();
+    else if (action === "sidebar-tag") updateSourcePickerSidebarTag(target.dataset.tag);
+    else if (action === "create-tag-submit") await submitCheckpointTagControl(target);
     else if (action === "logout") await logout();
     else if (action === "change-password") {
       state.changingPasswordFromApp = true;
@@ -1063,6 +1088,10 @@ async function handleClick(event) {
  async function handleChange(event) {
    const element = event.target;
    if (handleRerunResolutionInput(element)) return;
+   if (element.matches("[data-action='toggle-tag']")) {
+    await toggleCheckpointTagChoice(element.dataset.checkpointValue, element.dataset.tag, element.checked);
+    return;
+   }
    if (element.matches("[data-resolution-preset]")) {
     if (element.value !== "custom") applyResolutionPreset(element);
     return;
@@ -1264,6 +1293,10 @@ function openSourcePicker({ returnFocus, context = null, prepare = null }) {
     checkpointTierBaseline: structuredClone(state.checkpointTiers),
     ranksEdited: false,
     searchQuery: "",
+    // The tag sidebar selection and the open tag editor are browsing state:
+    // they reset with the draft, never persist into it.
+    sidebarTag: ALL_CHECKPOINTS,
+    tagPopoverValue: null,
     // The panel's source: other workflows preview its checkpoints until edited here.
     originSourceKey: activeKey,
     editedSourceKeys: new Set(),
@@ -1298,6 +1331,9 @@ function renderSourcePickerDialog() {
     checkpointTiers: draft.checkpointTiers,
     searchQuery: draft.searchQuery,
     notice: draft.notice,
+    checkpointTags: state.checkpointTags,
+    sidebarTag: draft.sidebarTag,
+    tagPopoverValue: draft.tagPopoverValue,
   });
   if (draft.busy) dialog.querySelector(".source-picker-dialog-content")?.setAttribute("inert", "");
   if (draft.busy) dialog.querySelector('[data-action="apply-generation-source-dialog"]')?.setAttribute("disabled", "");
@@ -1499,6 +1535,167 @@ function updateAllSourcePickerCheckpoints(checked, tierId = null) {
       : `[data-action="${checked ? "clear-all-checkpoints" : "select-all-checkpoints"}"]`;
     document.querySelector(`#source-picker-dialog ${selectorText}`)?.focus({ preventScroll: true });
   });
+}
+
+// ---------------------------------------------------------------- tag editing ---
+//
+// Tags are household-shared curation, not part of the generation draft: they are
+// written the moment the owner ticks or creates one, optimistically, and rolled
+// back with a message when the write is rejected. The picker's sidebar selection
+// and open editor stay in the draft so Cancel and reopening reset the browse.
+
+function sourcePickerDraftChoice(value) {
+  const source = sourcePickerDraftSource();
+  const selector = sourceModelSelectors(source)[0];
+  return selector?.choices.find((choice) => choice.value === value) || null;
+}
+
+function toggleSourcePickerTagPopover(value) {
+  const draft = state.sourcePickerDraft;
+  if (!draft || !value) return;
+  draft.tagPopoverValue = draft.tagPopoverValue === value ? null : value;
+  renderSourcePickerDialog();
+}
+
+function closeSourcePickerTagPopover() {
+  const draft = state.sourcePickerDraft;
+  if (!draft || draft.tagPopoverValue === null) return;
+  draft.tagPopoverValue = null;
+  renderSourcePickerDialog();
+}
+
+function updateSourcePickerSidebarTag(tag) {
+  const draft = state.sourcePickerDraft;
+  if (!draft) return;
+  draft.sidebarTag = tag || ALL_CHECKPOINTS;
+  draft.tagPopoverValue = null;
+  renderSourcePickerDialog();
+}
+
+async function refreshCheckpointTags(signal = applicationStartupController?.signal) {
+  try {
+    state.checkpointTags = normalizeCheckpointTags(await loadCheckpointTags({ signal }));
+  } catch (error) {
+    if (requestWasAborted(error, signal)) return;
+    // A failed read leaves the vocabulary empty: the picker stays as shipped.
+    state.checkpointTags = { revision: 0, tags: [] };
+  }
+  if (state.sourcePickerDialogOpen) renderSourcePickerDialog();
+}
+
+// Apply a local grouping, persist it, and adopt the server's answer. A rejected
+// write rolls the vocabulary back; a conflict re-reads so the next edit starts
+// from the household's current state instead of a stale revision.
+async function persistCheckpointTagEdit(optimistic, request) {
+  const previous = state.checkpointTags;
+  state.checkpointTags = optimistic;
+  renderSourcePickerDialog();
+  try {
+    state.checkpointTags = normalizeCheckpointTags(await request(optimistic));
+  } catch (error) {
+    if (String(error?.code || "") === "checkpoint_tag_conflict") await refreshCheckpointTags(null);
+    else {
+      state.checkpointTags = previous;
+      toast(error.message || "Checkpoint tags could not be saved.", "error");
+    }
+  }
+  restoreSourcePickerSidebarFallback();
+  renderSourcePickerDialog();
+}
+
+// A pruned tag can leave the sidebar pointing at nothing: fall back to the entry
+// that always exists so the board is never stranded behind a vanished filter.
+function restoreSourcePickerSidebarFallback() {
+  const draft = state.sourcePickerDraft;
+  if (!draft) return;
+  const selection = draft.sidebarTag;
+  if (selection === ALL_CHECKPOINTS || selection === UNTAGGED) return;
+  if (state.checkpointTags.tags.some((tag) => tag.name === selection)) return;
+  draft.sidebarTag = ALL_CHECKPOINTS;
+}
+
+async function toggleCheckpointTagChoice(value, tagName, checked) {
+  const choice = sourcePickerDraftChoice(value);
+  const identity = choice?.checkpoint_id;
+  if (!identity) return;
+  const previous = state.checkpointTags;
+  const existing = previous.tags.find(
+    (tag) => tag.name.toLocaleLowerCase() === String(tagName || "").toLocaleLowerCase(),
+  );
+  if (!existing) return;
+  const currentIds = tagIdsForIdentity(previous, identity);
+  const nextIds = checked
+    ? [...new Set([...currentIds, existing.id])]
+    : currentIds.filter((tagId) => tagId !== existing.id);
+  if (settingsEqualTagSets(nextIds, currentIds)) return;
+  await persistCheckpointTagEdit(
+    withIdentityTags(previous, identity, nextIds),
+    (local) => setIdentityTags(identity, nextIds, local.revision),
+  );
+}
+
+const settingsEqualTagSets = (first, second) =>
+  first.length === second.length && first.every((tagId, index) => tagId === second[index]);
+
+async function createCheckpointTagChoice(value, rawName) {
+  const name = String(rawName ?? "").trim().slice(0, 24);
+  if (!name) return;
+  const choice = sourcePickerDraftChoice(value);
+  const identity = choice?.checkpoint_id;
+  if (!identity) return;
+  const previous = state.checkpointTags;
+  const normalized = name.toLocaleLowerCase();
+  const existing = previous.tags.find((tag) => tag.name.toLocaleLowerCase() === normalized);
+  if (existing) {
+    await toggleCheckpointTagChoice(value, existing.name, true);
+    return;
+  }
+  // The chip appears at once; the create and the assignment follow as writes.
+  const provisional = { id: `pending:${normalized}`, name, identities: [identity] };
+  state.checkpointTags = {
+    revision: previous.revision,
+    tags: [...previous.tags, provisional].sort((first, second) => first.name.localeCompare(second.name)),
+  };
+  renderSourcePickerDialog();
+  try {
+    const created = normalizeCheckpointTags(await createCheckpointTag(name, previous.revision));
+    const tag = created.tags.find((entry) => entry.name.toLocaleLowerCase() === normalized);
+    if (!tag) throw new Error("The tag could not be created.");
+    const assigned = withIdentityTags(created, identity, [
+      ...tagIdsForIdentity(created, identity),
+      tag.id,
+    ]);
+    state.checkpointTags = normalizeCheckpointTags(
+      await setIdentityTags(identity, tagIdsForIdentity(assigned, identity), assigned.revision),
+    );
+  } catch (error) {
+    if (String(error?.code || "") === "checkpoint_tag_conflict") await refreshCheckpointTags(null);
+    else {
+      state.checkpointTags = previous;
+      toast(error.message || "The tag could not be saved.", "error");
+    }
+  }
+  restoreSourcePickerSidebarFallback();
+  renderSourcePickerDialog();
+}
+
+async function submitCheckpointTagControl(control) {
+  // The dialog's own frame is a <form>, and a form cannot nest inside it: the
+  // new-tag field is a div, so the Add button and Enter both come through here.
+  const wrapper = control?.closest?.(".checkpoint-tag-new");
+  const input = wrapper?.querySelector('input[name="tag"]');
+  if (!wrapper || !input) return;
+  const value = wrapper.dataset.checkpointValue;
+  const name = input.value;
+  const draft = state.sourcePickerDraft;
+  await createCheckpointTagChoice(value, name);
+  if (draft) draft.tagPopoverValue = value;
+  renderSourcePickerDialog();
+  document
+    .querySelector(
+      `#source-picker-dialog [data-checkpoint-card][data-checkpoint-value="${CSS.escape(value)}"] .checkpoint-tag-new input[name="tag"]`,
+    )
+    ?.focus({ preventScroll: true });
 }
 
 function updateSourcePickerTierSelection(tierId, checked) {
@@ -2431,6 +2628,21 @@ function handleKeyDown(event) {
     applyPromptEditor();
     return;
   }
+  // Escape closes the open tag editor first; the dialog itself closes on the
+  // next press, so tagging never costs the owner an opened picker.
+  if (event.key === "Escape" && state.sourcePickerDraft?.tagPopoverValue) {
+    event.preventDefault();
+    closeSourcePickerTagPopover();
+    return;
+  }
+  if (
+    event.key === "Enter" &&
+    event.target.matches?.('.checkpoint-tag-new input[name="tag"]')
+  ) {
+    event.preventDefault();
+    void submitCheckpointTagControl(event.target);
+    return;
+  }
   const photoViewer = document.querySelector("#photo-viewer");
   if (photoViewer?.open) return;
   const workflowOption = event.target.closest("#source-picker-dialog [data-source-workflow-choice]");
@@ -3343,6 +3555,7 @@ async function enterApplication() {
     submissionRecovery.start(),
     preferencesRequest,
     refreshAutoGeneration(),
+    refreshCheckpointTags(),
     loadCollections(controller.signal),
     loadReels(controller.signal),
     refreshGenerationActivity(),

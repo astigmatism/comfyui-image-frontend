@@ -306,6 +306,34 @@ class LoraGroupMembership(Base):
     group_id: Mapped[str] = mapped_column(String(36), nullable=False)
 
 
+class CheckpointTagRevision(Base):
+    """One global row; every tag write checks and increments it (lora-group pattern)."""
+
+    __tablename__ = "checkpoint_tag_revisions"
+
+    id: Mapped[str] = mapped_column(String(16), primary_key=True)
+    revision: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+
+
+class CheckpointTag(Base):
+    __tablename__ = "checkpoint_tags"
+    __table_args__ = (UniqueConstraint("name_normalized", name="uq_checkpoint_tag_name"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uuid_str)
+    name: Mapped[str] = mapped_column(String(24), nullable=False)
+    name_normalized: Mapped[str] = mapped_column(String(24), nullable=False)
+
+
+class CheckpointTagMembership(Base):
+    """One checkpoint identity under one tag; a tag with no rows stops existing."""
+
+    __tablename__ = "checkpoint_tag_memberships"
+    __table_args__ = (ForeignKeyConstraint(["tag_id"], ["checkpoint_tags.id"], ondelete="CASCADE"),)
+
+    tag_id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    checkpoint_identity: Mapped[str] = mapped_column(String(68), primary_key=True)
+
+
 class LoraLibraryImage(Base):
     """One display image per shared LoRA identity, derived from that LoRA's Demo Reel.
 

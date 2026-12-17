@@ -1344,6 +1344,75 @@ test("source picker presents every checkpoint as a draggable selectable card", (
   assert.match(html, /1 checkpoint selected · 1 generation will be queued/);
 });
 
+test("the tag sidebar appears only with a vocabulary and narrows the tier board", () => {
+  const sources = [
+    {
+      source_key: "workflow",
+      display_name: "Portrait Workflow",
+      available: true,
+      model_selectors: [
+        {
+          parameter_id: "checkpoint",
+          label: "Checkpoint",
+          default: "v1",
+          choices: [
+            { value: "v1", label: "Version 1", checkpoint_id: "cp1_" + "1".repeat(64) },
+            { value: "v2", label: "Version 2", checkpoint_id: "cp1_" + "2".repeat(64) },
+            { value: "v3", label: "Version 3" },
+          ],
+        },
+      ],
+    },
+  ];
+  const checkpointTags = {
+    revision: 0,
+    tags: [{ id: "tag-1", name: "anime", identities: ["cp1_" + "1".repeat(64)] }],
+  };
+
+  // An empty vocabulary leaves the board and the sidebar exactly as shipped;
+  // the only new affordance is the + button that composes the first tag.
+  const quiet = sourcePickerDialogMarkup(sources, { sourceKey: "workflow" });
+  assert.doesNotMatch(quiet, /checkpoint-tag-sidebar/);
+  assert.doesNotMatch(quiet, /checkpoint-tag-chip/);
+  assert.doesNotMatch(quiet, /checkpoint-tag-popover/);
+  assert.match(quiet, /data-action="edit-tags"/);
+
+  const tagged = sourcePickerDialogMarkup(sources, {
+    sourceKey: "workflow",
+    checkpointTags,
+    modelSelectionsBySource: { workflow: { checkpoint: ["v1"] } },
+  });
+  assert.match(tagged, /checkpoint-tag-sidebar/);
+  assert.match(tagged, /data-action="sidebar-tag" data-tag="all"/);
+  assert.match(tagged, /data-action="sidebar-tag" data-tag="anime"/);
+  assert.match(tagged, /data-action="sidebar-tag" data-tag="untagged"/);
+  assert.match(tagged, /data-action="edit-tags" data-checkpoint-value="v1"/);
+  // An identity-less choice stays exactly as shipped: no tag affordance.
+  const untaggable = tagged.match(/<article[^>]*data-checkpoint-value="v3"[\s\S]*?<\/article>/)?.[0] || "";
+  assert.doesNotMatch(untaggable, /checkpoint-card-tags/);
+
+  // The sidebar selection narrows the board; a tag nothing carries empties the
+  // tiers that did have choices and says so.
+  const narrowed = sourcePickerDialogMarkup(sources, {
+    sourceKey: "workflow",
+    checkpointTags,
+    sidebarTag: "Portraits",
+  });
+  const visible = [...narrowed.matchAll(/<article[^>]*data-checkpoint-value="(v\d)"/g)].map((match) => match[1]);
+  assert.deepEqual(visible, []);
+  assert.equal((narrowed.match(/No matching checkpoints/g) || []).length, 1);
+
+  const popover = sourcePickerDialogMarkup(sources, {
+    sourceKey: "workflow",
+    checkpointTags,
+    tagPopoverValue: "v1",
+  });
+  assert.match(popover, /checkpoint-tag-popover/);
+  assert.match(popover, /data-action="toggle-tag" data-checkpoint-value="v1" data-tag="anime" checked/);
+  assert.match(popover, /data-action="create-tag"/);
+  assert.match(popover, /placeholder="New tag…"/);
+});
+
 test("a selection handed to the picker is reported as a status, escaped, and optional", () => {
   const sources = [
     {
