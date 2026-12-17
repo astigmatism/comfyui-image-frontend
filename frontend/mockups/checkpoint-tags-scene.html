@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="dark" />
+    <title>Checkpoint tags · interactive scene</title>
+    <link rel="stylesheet" href="../src/styles.css" />
+    <link rel="stylesheet" href="./checkpoint-tags.css" />
+  </head>
+  <body class="ctp-scene">
+    <div class="app-shell">
+      <header class="topbar">
+        <div class="topbar-left">
+          <span class="icon-button panel-toggle" aria-hidden="true">☰</span>
+          <div class="app-title">ImageGen</div>
+        </div>
+        <div class="topbar-right">
+          <span class="ctp-topbar-context">Gallery</span>
+          <div class="topbar-spacer"></div>
+          <span class="ctp-topbar-user">preview</span>
+        </div>
+      </header>
+      <main class="gallery-viewport ctp-stage">
+        <div class="ctp-stage-note" id="scene-note">Checkpoint tags · design preview</div>
+      </main>
+      <dialog id="source-picker-dialog" class="source-picker-dialog" aria-label="Generation source"></dialog>
+    </div>
+    <script type="module" src="./checkpoint-tags.mjs"></script>
+  </body>
+</html>
