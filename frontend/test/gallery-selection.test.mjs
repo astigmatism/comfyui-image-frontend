@@ -97,6 +97,28 @@ test("active descendants disable copy and deletion explains cancellation", () =>
   assert.match(deleteSelectionMarkup(plan), /cancelled and deleted/);
 });
 
+test("a reel's delete dialog promises a shared retirement, not a personal deletion", () => {
+  const plan = selectionPlan(new Set(["generation:inside", "generation:outside"]), { collections, generations });
+  assert.deepEqual(plan.generation_ids, ["inside", "outside"]);
+  const html = deleteSelectionMarkup(plan, { reel: true });
+  // The images belong to the reel and every account reads them: deleting them is the reel's
+  // act, and the idle worker asks for replacements in their place.
+  assert.match(html, /Delete 2 images\?/);
+  assert.match(html, /belong to the Demo Reel, and every account reads them/);
+  assert.match(html, /removes <strong>2 images<\/strong> for everyone/);
+  assert.match(html, /asks the idle worker for a fresh random replacement/);
+  assert.match(html, /data-bulk-action="confirm-delete">Delete 2 images</);
+  // None of the personal delete's promises carry over: nothing here is "permanent" for the
+  // viewer's history, because the viewer's history never held these images.
+  assert.doesNotMatch(html, /permanently deletes/);
+  assert.doesNotMatch(html, /cannot be undone/);
+  // The personal dialog keeps its own wording untouched.
+  const personal = deleteSelectionMarkup(plan);
+  assert.match(personal, /Delete 2 items\?/);
+  assert.match(personal, /permanently deletes/);
+  assert.doesNotMatch(personal, /Demo Reel/);
+});
+
 test("image and folder cards keep a selection control and individual delete, without individual move", () => {
   const imageCard = galleryCardMarkup({ id: "g", status: "succeeded" });
   const folderCard = collectionTileMarkup(collections[0]);

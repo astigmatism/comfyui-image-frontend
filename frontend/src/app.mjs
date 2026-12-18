@@ -617,6 +617,7 @@ function bindDelegatedEvents() {
     rerunBlocked: promptRerunBlockedReason,
     openCheckpoints: (plan, button) => openCheckpointsFromSelection(plan, button),
     checkpointsBlocked: checkpointsBlockedReason,
+    deleteReelSelection,
   });
   userActivityReporter = installActivityReporting({ send: () => api("/api/activity", { method: "POST" }), ready: () => Boolean(state.session?.authenticated && !state.session?.user?.must_change_password) });
   demoReelSettings = createDemoReelSettings({
@@ -4088,19 +4089,30 @@ function syncReelStatusStrip() {
   host.hidden = !markup;
 }
 
-// The three things an administrator can do to a reel from its own gallery: stop or restart the
-// idle worker, retry what it could not make, and retire one of its images for every account.
-async function demoReelAction(action, generationIds = []) {
+// The reel's own door for an administrator's act, in one POST. Pause and resume are refused
+// unless the click quotes the settings revision this view last read, so an older tab cannot
+// pause a reel somebody else just reconfigured. The schema caps an act at 1000 ids; a header
+// "Select all" on a large reel can carry more, so the selection delete walks batches — and a
+// failure partway leaves the batches already posted retired, which the error reports.
+const REEL_ACTION_ID_BATCH = 1000;
+
+async function postDemoReelAction(action, generationIds = []) {
   const reel = state.reel;
   if (!reel) return;
   const path = `/api/demo-reels/${encodeURIComponent(reel.library_key)}/${encodeURIComponent(reel.lora_identity)}/actions`;
+  await api(path, {
+    method: "POST",
+    body: JSON.stringify({ action, generation_ids: generationIds, revision: state.reelStatus?.revision ?? null }),
+  });
+}
+
+// The acts an administrator can take on a reel from its own gallery: stop or restart the idle
+// worker, retry what it could not make, and retire its images for every account, one or many.
+async function demoReelAction(action, generationIds = []) {
+  const reel = state.reel;
+  if (!reel) return;
   try {
-    await api(path, {
-      method: "POST",
-      // Pause and resume are refused unless the click quotes the settings revision this view
-      // last read, so an older tab cannot pause a reel somebody else just reconfigured.
-      body: JSON.stringify({ action, generation_ids: generationIds, revision: state.reelStatus?.revision ?? null }),
-    });
+    await postDemoReelAction(action, generationIds);
   } catch (error) {
     toast(error.message, "error");
     return;
@@ -4109,6 +4121,21 @@ async function demoReelAction(action, generationIds = []) {
   // not, so only the first is worth re-reading the collection for.
   if (generationIds.length) await navigateCollectionView(state.currentCollectionId);
   else await refreshReelStatus();
+}
+
+// The selection toolbar's Delete on a reel: one act per batch of at most 1000 ids, then the
+// wall is re-read once. The images leave the reel for every account and the idle worker asks
+// for replacements; a failure travels back to the dialog's own error line, so the dialog stays
+// open and nothing is silently half-done beyond the batches already posted.
+async function deleteReelSelection(plan) {
+  const ids = plan.generation_ids;
+  if (!ids.length) return;
+  for (let index = 0; index < ids.length; index += REEL_ACTION_ID_BATCH) {
+    await postDemoReelAction("delete", ids.slice(index, index + REEL_ACTION_ID_BATCH));
+  }
+  await navigateCollectionView(state.currentCollectionId);
+  const count = ids.length;
+  toast(`Removed ${count} Demo Reel ${count === 1 ? "image" : "images"}; the reel will generate fresh replacements when idle.`, "success");
 }
 
 async function loadCollections(signal = applicationStartupController?.signal) {

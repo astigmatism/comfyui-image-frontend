@@ -34,8 +34,11 @@ they walk back to a folder. Paging reads that same fixed order, and the classic 
 counts the view and selects all of it.
 
 The images belong to the reel rather than to whoever is looking, so a browsing account can
-favorite, download, copy, recall, and re-run them, and cannot move or delete them: moving
-what everybody is looking at is not a personal act. What a reel still owes, and what is wrong
+favorite, download, copy, recall, and re-run them, and cannot move them: moving what everybody
+is looking at is not a personal act. Deleting is the appliance owner's exception. An
+administrator's selection toolbar offers **Delete**, and the act retires the selected images on
+the reel itself for every account, asking the idle worker for fresh replacements — one image or
+a whole selection at a time (see Actions and invalidation). What a reel still owes, and what is wrong
 with it, is the reel's business, so the strip above its grid says how complete it is and offers an
 administrator **Pause**, **Resume**, **Retry**, and **Demo Reel settings**, while any other
 account reads the same progress with no buttons. Pause is the idle worker's own switch and the
@@ -128,8 +131,9 @@ Copies and re-runs belong to the acting user, and every one of those acts is the
 own act on the reel's collection, so it behaves exactly as it does among the account's own
 images: the copy has its own files and survives anything the reel does afterwards, and a copy
 that fails halfway leaves neither rows nor files behind. Administrators can additionally
-delete or regenerate a shared result, which retires that entry and asks the idle loop for
-another picture in its place.
+delete or regenerate shared results — one image from its own card, or a whole selection from
+the toolbar's **Delete** — which retires each named entry, cancelling an attempt still in
+flight like any other, and asks the idle loop for another picture in every emptied slot's place.
 
 Delete, move, and regenerate leave missing combinations for the next idle period.
 Prompt/resolution changes invalidate affected slots; recipe changes invalidate the

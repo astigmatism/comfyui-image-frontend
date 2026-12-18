@@ -1200,7 +1200,7 @@ only the reel can perform.
 | `POST` | `/api/activity` | Authenticated CSRF-protected user interaction signal; returns 204 |
 | `GET` | `/api/demo-reels` | Every LoRA currently developing a reel: its names, its shared picture, `image_count`, `can_manage`, the `collection_id` its images are read through, and the LoRA dialog's grouping — `group_id`, `group_name`, and `group_order`, the position the group holds in the dialog's order — so the index can open in the dialog's order instead of alphabetically |
 | `GET` | `/api/demo-reels/{library}/{identity}/status` | What the reel is producing: the slot-by-checkpoint entries with each one's state, error, and image, the same `slots` the settings hold, progress counts, a one-word status, and the `revision` pause and resume require |
-| `POST` | `/api/demo-reels/{library}/{identity}/actions` | Administrator's acts on the reel itself — `delete`/`regenerate` an image, `retry` failed entries, `pause`/`resume` with `revision`; a non-administrator gets 403 |
+| `POST` | `/api/demo-reels/{library}/{identity}/actions` | Administrator's acts on the reel itself — `delete`/`regenerate` one image or a whole selection's worth (up to 1000 ids per request; an entry still running is retired like any other), `retry` failed entries, `pause`/`resume` with `revision`; a non-administrator gets 403 |
 | `POST` | `/api/demo-reels/{library}/{identity}/prompt-rerun/preview` | Preview retained prompts before a personal re-run |
 
 Reading a reel is the gallery: `GET /api/generations?collection_id=…` — which pages the reel's
@@ -1213,9 +1213,11 @@ answer *about the viewer* — `is_favorite`, the favorites filter, and the hidde
 slot's title (`slot_title`, or its "Prompt N" fallback), which is how the reel's gallery heads
 each of its sections; a personal collection has no slots and is named nothing.
 Writes are allowed where the result is the viewer's own: favoriting, downloading, and copying
-into one of their collections. Moving or deleting a reel image is not offered, because it would
-move or delete what everybody is looking at; an administrator does that to the reel itself with
-the `actions` route, which retires the entry and asks for a replacement.
+into one of their collections. Moving a reel image is not offered, because it would move what
+everybody is looking at; deleting is the administrator's exception, taken to the reel itself
+with the `actions` route — from an image's own controls, or from the selection toolbar, whose
+**Delete** an administrator alone is offered — which retires each named entry and asks for a
+replacement.
 
 Configuration contains ordered `slots` (`id`, optional `title`, `prompt`, optional
 per-family `resolutions`), family-keyed `recipes` (`source_key`, `parameters`,
@@ -1224,8 +1226,10 @@ Replies include the configuration revision, workflow choices, and progress count
 Concurrent configuration edits return 409 and require explicit reload/review.
 
 Actions on the reel itself take `action`, explicit `generation_ids`, and the `revision` a status
-read returned, and only an administrator may call them: `delete` and `regenerate` retire the named
-image and leave that entry asking the idle loop for another, `retry` offers the blocked and failed
+read returned, and only an administrator may call them: `delete` and `regenerate` retire the
+named images — a selection's worth at once, up to 1000 ids per request, and an entry still
+running is cancelled like any other — and leave each entry asking the idle loop for another,
+`retry` offers the blocked and failed
 entries to the next idle period, and `pause`/`resume` — one switch for every reel, because it is the
 idle worker that stops rather than one LoRA — refuse a stale `revision` with 409. A reel's collection
 is not somewhere a viewer can put things: a gallery transfer refuses it as a destination, which is

@@ -7,7 +7,7 @@ from datetime import timedelta
 from uuid import uuid4
 
 import pytest
-from app.demo_reel_models import DemoReelConfig, DemoReelEntry
+from app.demo_reel_models import DemoReel, DemoReelConfig, DemoReelEntry
 from app.main import create_app
 from app.models import (
     ACTIVE_STATUSES,
@@ -1118,6 +1118,112 @@ def test_somebody_elses_image_is_not_yours_to_destroy(reel_client):
         == 403
     )
     assert client.get(f"{path}/status").json()["completed"] == 1
+
+
+def test_one_selection_empties_a_reel_and_the_idle_loop_fills_it_again(reel_client):
+    client, detail, _, _ = reel_client
+    _, path = configure(client, detail)
+    identity = path.rsplit("/", 1)[1]
+
+    def reel_entries():
+        with client.app.state.container.db.session_factory() as session:
+            return list(
+                session.scalars(
+                    select(DemoReelEntry)
+                    .join(DemoReel, DemoReel.id == DemoReelEntry.reel_id)
+                    .where(DemoReel.library_key == "krea2", DemoReel.lora_identity == identity)
+                    .order_by(DemoReelEntry.display_order)
+                )
+            )
+
+    # The graded fixture develops one slot across two checkpoints, so this reel holds two
+    # entries. Fill them the way the idle loop does — one accepted attempt per pass, finished
+    # before the next — without assuming which LoRA the loop reaches first.
+    tick(client, quiet=True)
+    for _ in range(6):
+        entries = reel_entries()
+        if entries and all(entry.state == "ready" for entry in entries):
+            break
+        tick(client, quiet=True)
+        finish(client, jobs(client)[-1].id)
+    entries = reel_entries()
+    assert [entry.state for entry in entries] == ["ready", "ready"]
+    ids = [entry.generation_id for entry in entries]
+    view = client.get(f"{path}/status").json()
+    assert view["completed"] == view["expected"] == 2
+    # One selection is one act. The personal door still would not find either image, because
+    # emptying what everybody is reading is not a personal act; the reel's own door takes the
+    # whole selection at once.
+    assert (
+        client.post(
+            "/api/gallery/delete",
+            headers={"X-CSRF-Token": csrf(client)},
+            json={"generation_ids": ids},
+        ).status_code
+        == 404
+    )
+    result = client.post(
+        path + "/actions",
+        headers={"X-CSRF-Token": csrf(client)},
+        json={"action": "delete", "generation_ids": ids},
+    )
+    assert result.status_code == 200, result.text
+    view = client.get(f"{path}/status").json()
+    assert view["completed"] == 0
+    assert [entry["state"] for entry in view["entries"]] == ["missing", "missing"]
+    assert all(entry["generation_id"] is None for entry in view["entries"])
+    # The emptied slots ask the idle loop for fresh random replacements, one per pass, and the
+    # pictures it made are new rows: the retired ones are cleaned up like any other.
+    tick(client, quiet=True)
+    replacement = jobs(client)[-1]
+    finish(client, replacement.id)
+    tick(client, quiet=True)
+    second_replacement = jobs(client)[-1]
+    finish(client, second_replacement.id)
+    view = client.get(f"{path}/status").json()
+    assert view["completed"] == view["expected"] == 2
+    assert all(entry["generation_id"] for entry in view["entries"])
+    assert {entry["generation_id"] for entry in view["entries"]}.isdisjoint(ids)
+    with client.app.state.container.db.session_factory() as session:
+        assert all(session.get(Generation, item_id) is None for item_id in ids)
+
+
+def test_a_selection_can_retire_a_reel_image_that_is_still_queued(reel_client):
+    client, detail, _, _ = reel_client
+    _, path = configure(client, detail)
+    container = client.app.state.container
+    # With the dispatcher stopped the accepted attempt stays queued, so the entry is retired
+    # while it is still in flight rather than after it finished.
+    client.portal.call(container.worker.stop)
+    tick(client, quiet=True)
+    first = jobs(client)[0]
+    assert first.status == GenerationStatus.QUEUED
+    with container.db.session_factory() as session:
+        entry = session.scalar(select(DemoReelEntry).where(DemoReelEntry.generation_id == first.id))
+    assert entry is not None and entry.state == "running"
+    # An image that has not finished yet is still the reel's to retire: the personal doors do
+    # not find it, and the reel's own door cancels it and asks for another in its place.
+    result = client.post(
+        path + "/actions",
+        headers={"X-CSRF-Token": csrf(client)},
+        json={"action": "delete", "generation_ids": [first.id]},
+    )
+    assert result.status_code == 200, result.text
+    with container.db.session_factory() as session:
+        generation = session.get(Generation, first.id)
+        retired = session.get(DemoReelEntry, entry.id)
+        assert generation.pending_delete is True
+        assert generation.status == GenerationStatus.CANCELLED_WITHOUT_ARTIFACTS
+        assert retired.state == "missing"
+        assert retired.failures == 0 and retired.next_retry_at is None and retired.error is None
+    # The slot asks for its replacement like any emptied one, and the cancelled row is cleaned up.
+    tick(client, quiet=True)
+    replacement = jobs(client)[-1]
+    assert replacement.id != first.id
+    with container.db.session_factory() as session:
+        assert session.get(Generation, first.id) is None
+        retired = session.get(DemoReelEntry, entry.id)
+        assert retired.generation_id == replacement.id and retired.state == "running"
 
 
 def test_the_reel_index_lists_what_is_being_developed_for_whomever_is_looking(reel_client):

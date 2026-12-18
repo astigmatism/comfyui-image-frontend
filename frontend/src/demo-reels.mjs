@@ -234,9 +234,13 @@ export function demoReelCardActionsMarkup(generation, { canManage = false } = {}
 
 // Browsing a reel is browsing a gallery, but the images are the appliance's: what a selection may
 // do here stops at looking, favoriting, downloading and copying into one's own folders, because
-// nothing a viewer selects can move or delete what every other account is reading.
-export function demoReelToolbarTools(reel) {
-  return reel ? { push: false, move: false, remove: false } : { push: true, move: true, remove: true };
+// nothing a viewer selects can move what every other account is reading. Deleting is the one
+// exception, and it is the appliance owner's: it leaves the reel for every account and asks the
+// idle worker for replacements, which is an act on the reel itself rather than on the viewer's
+// history. Only an administrator is offered the tool, and it travels the reel's own actions
+// route — never the personal gallery delete, which cannot find a shared image at all.
+export function demoReelToolbarTools(reel, canManage = false) {
+  return reel ? { push: false, move: false, remove: canManage } : { push: true, move: true, remove: true };
 }
 
 // Prompt Re-run reads the selected images through the reel's own preview and hands the new

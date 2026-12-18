@@ -329,8 +329,10 @@ view inventory, and a favorite or a hidden rank filters that same view different
 the two accounts in it, because the rows are the system account's and the answers
 about the viewer are not. Favoriting, copying, and downloading a reel image stay the actor's own
 rows — with file independence from the original and a halfway failure leaving neither rows nor
-files behind — while moving or deleting one is not offered, and retiring an image is the
-administrator's act on the reel, which leaves the slot asking for another. The index and status
+files behind — while moving one is not offered, and retiring an image is the
+administrator's act on the reel: one from its own card, or a whole selection at a time through
+the actions route, an entry still running retired like any other, and each emptied slot asking
+the idle loop for another picture that it then fills. The index and status
 reads are tested for what each account may see of them, including that a LoRA taken out of the
 Demo Reel leaves the index and its images with it. The display-order migration is tested for its
 slot-major backfill per reel and for a downgrade that simply forgets the order.
@@ -369,7 +371,9 @@ sections headed by the prompt slots' titles with the layout control stepped asid
 and the strip above its grid, the strip fits the
 viewport at phone width, an ordinary account is offered no pause and no retry, and an
 administrator's pause and retry quote the revision the strip just read. Copy is offered as copy
-alone, Prompt Re-run previews through the reel and runs into the account doing it, the polling
+alone, an administrator's selection deletes the reel's images in one act through the reel's own
+actions route while an ordinary account is offered no delete at all, Prompt Re-run previews
+through the reel and runs into the account doing it, the polling
 stops when the view leaves the reel, the reel's collection never appears among the account's own,
 and a LoRA taken out of the reel takes its tile and its narration with it. A separate journey grades two checkpoints, chooses one of them for every
 LoRA picture, saves, and reopens the settings to find that choice waiting.

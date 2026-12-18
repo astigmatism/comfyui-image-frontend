@@ -439,14 +439,15 @@ test("a Demo Reel is browsed in the main gallery, and a shared image offers only
   // runs it is narrating about, the way they meet the account that opens the reel.
   await page.locator("#gallery-viewport").evaluate((node) => { node.scrollTop = 0; });
   await page.screenshot({ path: testInfo.outputPath("demo-reel-gallery-desktop.png"), animations: "disabled" });
-  // Nothing pushes into ComfyUI, moves or deletes what every account is reading; favouriting,
-  // downloading and copying into one's own folders stay.
+  // Nothing pushes into ComfyUI or moves what every account is reading; favouriting,
+  // downloading and copying into one's own folders stay. Deleting stays the appliance owner's
+  // act, and this view is the owner's: the tool is offered, and it acts on the reel itself.
   await revealCard(page, first);
   await first.locator(".card-select-button").click();
   const toolbar = page.locator("#gallery-selection-toolbar");
   await expect(toolbar).toBeVisible();
   await expect(toolbar.locator('[data-bulk-action="push-comfyui"]')).toBeHidden();
-  await expect(toolbar.locator('[data-bulk-action="delete"]')).toBeHidden();
+  await expect(toolbar.locator('[data-bulk-action="delete"]')).toBeVisible();
   await expect(toolbar.locator('[data-bulk-action="favorite"]')).toBeVisible();
   await expect(toolbar.locator('[data-bulk-action="download"]')).toBeVisible();
   await expect(toolbar.locator('[data-bulk-action="transfer"]')).toHaveAttribute("aria-label", "Copy…");
@@ -461,6 +462,30 @@ test("a Demo Reel is browsed in the main gallery, and a shared image offers only
   expect(fixture.hits.previews.at(-1)).toEqual({ generation_ids: ["reel-0"], collection_ids: [] });
   await page.locator("#gallery-rerun-dialog").getByRole("button", { name: "Cancel", exact: true }).click();
   await toolbar.locator('[data-bulk-action="clear"]').click();
+  // Clearing a reel out is one selection and one act. The dialog says what the personal
+  // delete's "permanently deletes" cannot: these images leave the reel for every account,
+  // and the idle worker is asked for replacements in their place. The act is the reel's own
+  // actions route with the whole selection's ids — never the personal gallery delete, which
+  // could not find a shared image at all.
+  await revealCard(page, first);
+  await first.locator(".card-select-button").click();
+  const second = cardOf(page, "reel-1");
+  await revealCard(page, second);
+  await second.locator(".card-select-button").click();
+  await expect(toolbar.locator(".selection-count")).toHaveText("2 selected");
+  await toolbar.locator('[data-bulk-action="delete"]').click();
+  const deleteDialog = page.locator("#gallery-delete-dialog");
+  await expect(deleteDialog).toContainText("belong to the Demo Reel, and every account reads them");
+  await expect(deleteDialog).toContainText("asks the idle worker for a fresh random replacement");
+  await expect(deleteDialog).toContainText("Delete 2 images");
+  await deleteDialog.getByRole("button", { name: "Delete 2 images" }).click();
+  await expect.poll(() => fixture.hits.actions.at(-1)).toEqual({
+    action: "delete",
+    generation_ids: ["reel-0", "reel-1"],
+    revision: 3,
+  });
+  await expect(toolbar).toBeHidden();
+  await expect(cardOf(page, "reel-0")).toBeVisible();
   // The strip is a poll, not a subscription: it runs for exactly as long as the reel is the view
   // on screen, and stops when another view replaces it.
   const polls = fixture.hits.status;
@@ -524,6 +549,16 @@ test("a Demo Reel is browsed in the main gallery, and a shared image offers only
   await revealCard(page, cardOf(page, "reel-0"));
   await expect(cardOf(page, "reel-0").locator(".demo-reel-card-actions > *")).toHaveCount(6);
   await expect(cardOf(page, "reel-0").getByRole("button", { name: "Delete generation" })).toHaveCount(0);
+  // The selection keeps the same shape for everybody else: the appliance's tools stay out of
+  // reach, and the transfer stays a copy. Deleting what every account is reading is not on the
+  // menu of an account that does not own the machine.
+  await cardOf(page, "reel-0").locator(".card-select-button").click();
+  const viewerToolbar = page.locator("#gallery-selection-toolbar");
+  await expect(viewerToolbar).toBeVisible();
+  await expect(viewerToolbar.locator('[data-bulk-action="delete"]')).toBeHidden();
+  await expect(viewerToolbar.locator('[data-bulk-action="push-comfyui"]')).toBeHidden();
+  await expect(viewerToolbar.locator('[data-bulk-action="transfer"]')).toHaveAttribute("aria-label", "Copy…");
+  await viewerToolbar.locator('[data-bulk-action="clear"]').click();
   // What everybody else gets: the same images and the same progress, and one sentence saying where
   // they came from instead of a control panel for a machine that is not theirs.
   await page.locator("#gallery-viewport").evaluate((node) => { node.scrollTop = 0; });

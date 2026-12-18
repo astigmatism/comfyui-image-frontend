@@ -71,16 +71,23 @@ export function transferDialogMarkup(plan, collections, currentCollectionId, { c
   </div>`;
 }
 
-export function deleteSelectionMarkup(plan) {
+export function deleteSelectionMarkup(plan, { reel = false } = {}) {
+  // A reel's delete is the appliance's act on a shared image: the pictures leave the reel for
+  // every account and the idle worker asks for replacements, which is a different promise than
+  // the personal delete's "permanently deletes … cannot be undone". A reel's selection is image
+  // cards alone — its collection never lists the viewer's folders — so it counts images.
+  const subject = reel ? plural(plan.generation_ids.length, "image") : plural(plan.count, "item");
   return `<div class="dialog-frame">
-    <header class="dialog-header"><div><h2>Delete ${plural(plan.count, "item")}?</h2><p>${escapeHtml(plan.summary)}</p></div><button type="button" class="icon-button" data-bulk-action="close" aria-label="Close">×</button></header>
+    <header class="dialog-header"><div><h2>Delete ${subject}?</h2><p>${escapeHtml(plan.summary)}</p></div><button type="button" class="icon-button" data-bulk-action="close" aria-label="Close">×</button></header>
     <div class="collection-dialog-content">
-      <p>This permanently deletes <strong>${plural(plan.generationCount, "generation")}</strong> and all of their stored images. This cannot be undone.</p>
+      ${reel
+        ? `<p>These images belong to the Demo Reel, and every account reads them. Deleting removes <strong>${plural(plan.generation_ids.length, "image")}</strong> for everyone and asks the idle worker for a fresh random replacement.</p>`
+        : `<p>This permanently deletes <strong>${plural(plan.generationCount, "generation")}</strong> and all of their stored images. This cannot be undone.</p>`}
       ${plan.folders.length ? `<p>Includes everything inside ${plan.folders.map((item) => `<strong>“${escapeHtml(item.name)}”</strong>`).join(", ")}, including nested folders.</p>` : ""}
       ${plan.active ? '<p>Active generations in the selection will be cancelled and deleted.</p>' : ""}
       <p class="field-error" data-operation-error role="alert"></p>
     </div>
-    <footer class="dialog-actions"><button type="button" class="button secondary" data-bulk-action="close">Cancel</button><button type="button" class="button destructive" data-bulk-action="confirm-delete">Delete ${plural(plan.count, "item")}</button></footer>
+    <footer class="dialog-actions"><button type="button" class="button secondary" data-bulk-action="close">Cancel</button><button type="button" class="button destructive" data-bulk-action="confirm-delete">Delete ${subject}</button></footer>
   </div>`;
 }
 
@@ -107,7 +114,7 @@ export function checkpointsToolState(plan, blockedReason = null, busy = false) {
   };
 }
 
-export function bindGallerySelection(root, { getState, refresh, notify, openRerun = null, rerunBlocked = () => null, openCheckpoints = null, checkpointsBlocked = () => null }) {
+export function bindGallerySelection(root, { getState, refresh, notify, openRerun = null, rerunBlocked = () => null, openCheckpoints = null, checkpointsBlocked = () => null, deleteReelSelection = null }) {
   let selected = new Set();
   let selecting = false;
   let anchor = null;
@@ -322,7 +329,7 @@ export function bindGallerySelection(root, { getState, refresh, notify, openReru
     if (!host) return;
     const focused = host.contains(document.activeElement) ? document.activeElement : null;
     const plan = selectionPlan(selected, selectionState());
-    const tools = demoReelToolbarTools(state.reel);
+    const tools = demoReelToolbarTools(state.reel, state.session?.user?.role === "admin");
     const classic = effectiveGalleryLayout(state) === "classic";
     // The review list is not a server view: it is the marked folders the gallery drew from
     // state, so "select all" — and what counts as fully selected — can only mean the cards
@@ -383,9 +390,11 @@ export function bindGallerySelection(root, { getState, refresh, notify, openReru
           : "Mark selected folders for review");
     button("download", !plan.downloadable || busy);
     // A reel is not a folder the viewer can put things in or take things out of, so the toolbar
-    // stops offering the tools that would ask it to: pushing into ComfyUI, moving, deleting.
+    // stops offering the tools that would ask it to: pushing into ComfyUI and moving.
     // "Move or copy" stays, because copying a shared image into one's own collection is exactly
-    // what a viewer may do with it - it just stops being half of the sentence.
+    // what a viewer may do with it - it just stops being half of the sentence. Deleting stays
+    // the appliance owner's: an administrator is offered it, and it retires the images on the
+    // reel itself for every account rather than through the personal gallery delete.
     const hide = (action, allowed) => {
       const node = host.querySelector(`[data-bulk-action="${action}"]`);
       if (node) node.hidden = !allowed;
@@ -466,7 +475,7 @@ export function bindGallerySelection(root, { getState, refresh, notify, openReru
     const dialog = root.querySelector(kind === "transfer" ? "#gallery-transfer-dialog" : "#gallery-delete-dialog");
     dialog.innerHTML = kind === "transfer"
       ? transferDialogMarkup(operationPlan, state.collections, state.currentCollectionId, { copyOnly: !demoReelToolbarTools(state.reel).move })
-      : deleteSelectionMarkup(operationPlan);
+      : deleteSelectionMarkup(operationPlan, { reel: Boolean(state.reel) });
     dialog.oncancel = (event) => { if (busy) event.preventDefault(); };
     dialog.onclose = () => { root.querySelector(`#gallery-selection-toolbar [data-bulk-action="${returnFocusKey}"]`)?.focus({ preventScroll: true }); };
     dialog.showModal();
@@ -477,6 +486,10 @@ export function bindGallerySelection(root, { getState, refresh, notify, openReru
   async function perform(operation) {
     const dialog = activeDialog();
     if (!dialog || busy || !operationPlan) return;
+    // A reel's delete is the reel's own act, not the gallery's: it travels the reel's actions
+    // route through the application, which retires the images for every account and reloads
+    // the wall itself. The personal endpoint could not find a shared image at all.
+    const reelDelete = operation === "confirm-delete" && Boolean(getState().reel);
     busy = true;
     const destination = dialog.querySelector('[name="bulk_collection_id"]:checked')?.value || null;
     const controls = [...dialog.querySelectorAll("button, input")].map((node) => [node, node.disabled]);
@@ -489,7 +502,11 @@ export function bindGallerySelection(root, { getState, refresh, notify, openReru
     let succeeded = false;
     let result = null;
     try {
-      if (operation === "confirm-delete") {
+      if (reelDelete) {
+        await deleteReelSelection(operationPlan);
+        selected.clear();
+        selecting = false;
+      } else if (operation === "confirm-delete") {
         result = await api("/api/gallery/delete", { method: "POST", body: JSON.stringify(requestBody()) });
         const failures = result.items.filter((item) => item.status === "failed");
         const pending = result.items.filter((item) => item.status === "pending");
@@ -504,7 +521,9 @@ export function bindGallerySelection(root, { getState, refresh, notify, openReru
       }
       succeeded = true;
       dialog.close();
-      await refresh({ operation, plan: operationPlan, result, destination });
+      // The reel's callback re-reads the wall itself; the personal paths repaint from the
+      // operation's result.
+      if (!reelDelete) await refresh({ operation, plan: operationPlan, result, destination });
     } catch (error) {
       if (succeeded) notify("The operation completed, but the gallery could not refresh. Reload to see the latest items.", "error");
       else dialog.querySelector("[data-operation-error]").textContent = error.message || "The operation could not be completed.";

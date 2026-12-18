@@ -124,6 +124,8 @@ def action(
     Favoriting, downloading, copying, and Prompt Re-run all happen through the gallery's own
     endpoints, because browsing a reel is browsing a gallery. Removing an image here removes it
     from the reel for everyone and asks for a replacement, which no personal endpoint can promise.
+    ``delete`` and ``regenerate`` take a selection's worth of ids at once, so an administrator
+    can clear a reel out in one act and let the idle worker fill every emptied slot again.
     """
 
     lock_user_state(session)
@@ -143,14 +145,14 @@ def action(
         config.revision += 1
         session.commit()
         return {"generation_ids": []}
-    if payload.action == "retry":
-        reel = session.scalar(
-            select(DemoReel).where(
-                DemoReel.library_key == library_key, DemoReel.lora_identity == identity
-            )
+    reel = session.scalar(
+        select(DemoReel).where(
+            DemoReel.library_key == library_key, DemoReel.lora_identity == identity
         )
-        if reel is None:
-            raise AppError("not_found", "Demo Reel was not found.", status_code=404)
+    )
+    if reel is None:
+        raise AppError("not_found", "Demo Reel was not found.", status_code=404)
+    if payload.action == "retry":
         for entry in session.scalars(
             select(DemoReelEntry).where(
                 DemoReelEntry.reel_id == reel.id, DemoReelEntry.state.in_(["failed", "blocked"])
@@ -159,15 +161,19 @@ def action(
             entry.failures, entry.next_retry_at, entry.error, entry.state = 0, None, None, "missing"
         session.commit()
         return {"generation_ids": []}
-    generations = [
-        service.readable(session, library_key, identity, generation_id)
-        for generation_id in list(dict.fromkeys(payload.generation_ids))
-    ]
-    for generation in generations:
+    # The selection can hold several of the reel's images at once, and an entry that is still
+    # running is retired like any other: _discard cancels its generation, and the slot asks for
+    # a fresh random replacement. The lookup is the reel's own entries and nothing else, so an
+    # image from another reel is not found here either.
+    for generation_id in dict.fromkeys(payload.generation_ids):
         selected_entry = session.scalar(
-            select(DemoReelEntry).where(DemoReelEntry.generation_id == generation.id)
+            select(DemoReelEntry).where(
+                DemoReelEntry.reel_id == reel.id,
+                DemoReelEntry.generation_id == generation_id,
+            )
         )
-        assert selected_entry is not None
+        if selected_entry is None:
+            raise AppError("not_found", "Demo Reel image was not found.", status_code=404)
         service._discard(session, selected_entry)
         # The image leaves the reel for everyone, and the slot asks for a fresh random
         # replacement the next time the idle worker runs. "regenerate" is the same act with a

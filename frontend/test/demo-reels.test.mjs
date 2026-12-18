@@ -292,8 +292,15 @@ test("a reel card is a gallery card, and it can still be selected", () => {
 test("browsing a reel stops offering the tools that would move what everyone is reading", () => {
   assert.deepEqual(demoReelToolbarTools(null), { push: true, move: true, remove: true });
   assert.deepEqual(demoReelToolbarTools(reels[0]), { push: false, move: false, remove: false });
-  // Even an administrator browsing the reel uses the settings for that, not the toolbar.
+  // Deleting a reel's images is the appliance owner's act on the reel itself — it leaves the
+  // reel for every account and asks for replacements — so an administrator is offered the tool,
+  // and it travels the reel's own actions route. Everybody else keeps the personal tools' fate:
+  // nothing moves and nothing deletes what everyone is reading.
+  assert.deepEqual(demoReelToolbarTools(reels[0], true), { push: false, move: false, remove: true });
+  assert.deepEqual(demoReelToolbarTools(reels[1], true), { push: false, move: false, remove: true });
+  // Even an administrator browsing the reel uses the settings for moving, not the toolbar.
   assert.deepEqual(demoReelToolbarTools(reels[1]).move, false);
+  assert.deepEqual(demoReelToolbarTools(reels[1], true).move, false);
 });
 
 test("a reel's Prompt Re-run names the reel, and its own scope is what the personal route expects", () => {
