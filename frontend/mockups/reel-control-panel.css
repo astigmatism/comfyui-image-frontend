@@ -1,0 +1,510 @@
+@font-face {
+  font-family: "Syncopate";
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url("../src/assets/syncopate-latin.woff2") format("woff2");
+}
+
+/* Preview chrome and the candidate layouts that are not yet chosen. The production rules this
+   scene borrows — .switch, .gallery-card, .card-caption-strip, .prompt-group-header,
+   .collection-grid, .button — come from src/styles.css, so a candidate here is drawn with the
+   same pixels the shipped design uses and the only new rules below are the ones a candidate
+   would have to add. */
+
+.rcp-scene {
+  font-family: Inter, "Segoe UI", Roboto, "Helvetica Neue", Arial, "Liberation Sans", sans-serif;
+  overflow: hidden;
+}
+
+.rcp-stage {
+  grid-template-columns: 250px minmax(0, 1fr);
+}
+
+.rcp-stage-mobile {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.rcp-stage-mobile .control-panel {
+  display: none;
+}
+
+.rcp-panel-ghost {
+  height: 100%;
+  margin: 12px;
+  border: 1px dashed #22304180;
+  border-radius: var(--radius);
+}
+
+.rcp-stage-note {
+  margin: 0 0 12px;
+  color: var(--muted);
+  font-size: 0.74rem;
+}
+
+.rcp-user {
+  color: var(--muted);
+  font-size: 0.78rem;
+}
+
+/* The wall beneath the control region. A slot is one prompt; its checkpoints are the images
+   inside it, and the reel's fixed order puts every slot's first checkpoint before the next. */
+.rcp-slot {
+  grid-column: 1 / -1;
+  margin-bottom: 26px;
+}
+
+.rcp-slot .collection-grid {
+  --gallery-card-min: 230px;
+}
+
+.rcp-tier {
+  display: grid;
+  place-items: center;
+  width: 17px;
+  height: 17px;
+  flex: 0 0 17px;
+  border: 1px solid #4d6480;
+  border-radius: 4px;
+  color: #a9c4e4;
+  font-size: 0.62rem;
+  font-weight: 700;
+}
+
+.rcp-tier[data-tier="B"] {
+  border-color: #5b5f7a;
+  color: #a8abcb;
+}
+
+/* An unfinished checkpoint stands in the position its image will take. The frame is where the
+   picture goes; the caption beneath it is the checkpoint that will make it, so the empty card
+   says what is missing without anybody reading a list. */
+.rcp-placeholder .card-media-frame {
+  background: #0a0e14;
+}
+
+.rcp-placeholder-body {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  align-content: center;
+  gap: 8px;
+  color: #46586e;
+}
+
+.rcp-placeholder-body svg {
+  width: 30px;
+  height: 30px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.4;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.rcp-placeholder-word {
+  font-size: 0.7rem;
+  letter-spacing: 0.02em;
+}
+
+/* A dashed frame reads as "reserved" rather than "broken"; a dim one reads as "not yet". */
+.rcp-placeholder.is-dashed {
+  border-style: dashed;
+  border-color: #2c3d52;
+}
+
+.rcp-placeholder.is-dashed .rcp-placeholder-body {
+  color: #50657e;
+}
+
+.rcp-placeholder.is-dim {
+  border-color: #1e2937;
+  opacity: 0.72;
+}
+
+.rcp-placeholder.is-dim .card-caption-strip {
+  opacity: 0.8;
+}
+
+/* A. The controls in the top bar. They inherit the bar's own height and nothing else, so the
+   reel keeps every pixel of viewport it has today. */
+.rcp-toolbar-controls {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding-left: 14px;
+  border-left: 1px solid #1e2a38;
+}
+
+.rcp-switch-field {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  white-space: nowrap;
+}
+
+.rcp-switch-name {
+  color: var(--text-soft);
+  font-size: 0.76rem;
+  font-weight: 600;
+}
+
+.rcp-toolbar-controls .rcp-switch em,
+.rcp-bar .rcp-switch em {
+  width: 20px;
+  color: var(--muted);
+  font-size: 0.7rem;
+  font-weight: 400;
+}
+
+.rcp-settings {
+  min-height: 28px;
+  padding: 0 10px;
+  font-size: 0.74rem;
+}
+
+/* B. One line above the grid. The reel's name is on the left because a control region that does
+   not name its subject is how "pause" ended up meaning nothing to anybody; the count on the
+   right is the only statistic, and it is a number rather than a sentence. */
+.rcp-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  grid-column: 1 / -1;
+  margin-bottom: 14px;
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface-1);
+}
+
+.rcp-bar-identity {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+}
+
+.rcp-bar-identity strong {
+  color: var(--text);
+  font-size: 0.92rem;
+}
+
+.rcp-bar-identity span {
+  overflow: hidden;
+  color: var(--muted);
+  font-size: 0.74rem;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.rcp-bar-actions {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex: 0 0 auto;
+}
+
+.rcp-count {
+  color: var(--muted);
+  font-size: 0.74rem;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+/* C. The LoRA row. Three buttons rather than a menu, because the brief was that these acts were
+   missing from the panel and a hidden menu would only hide them again. */
+.rcp-lora-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  grid-column: 1 / -1;
+  margin: -8px 0 14px;
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  border-top: 0;
+  border-radius: 0 0 var(--radius) var(--radius);
+  background: #0d141d;
+}
+
+.rcp-lora-identity {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+}
+
+.rcp-lora-label {
+  color: var(--muted);
+  font-size: 0.68rem;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.rcp-lora-identity strong {
+  color: var(--text-soft);
+  font-size: 0.84rem;
+}
+
+.rcp-lora-trigger {
+  overflow: hidden;
+  color: var(--muted);
+  font-size: 0.72rem;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.rcp-lora-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 0 0 auto;
+}
+
+.rcp-lora-actions .button {
+  min-height: 28px;
+  padding: 0 10px;
+  font-size: 0.74rem;
+}
+
+.rcp-lora-actions .destructive {
+  color: var(--danger);
+}
+
+/* D. Shipped today, restated here so the comparison is honest rather than remembered. */
+.rcp-shipped {
+  grid-column: 1 / -1;
+}
+
+@media (max-width: 900px) {
+  .rcp-bar,
+  .rcp-lora-row {
+    flex-wrap: wrap;
+    row-gap: 9px;
+  }
+
+  .rcp-bar-identity,
+  .rcp-bar-actions,
+  .rcp-lora-identity,
+  .rcp-lora-actions {
+    flex: 1 1 100%;
+  }
+
+  .rcp-toolbar-controls {
+    gap: 10px;
+    padding-left: 10px;
+  }
+}
+/* ---------------------------------------------------------------------------
+   Preview chrome. Nothing above this line is throwaway; the block below is.
+   --------------------------------------------------------------------------- */
+
+.rcp-preview-host {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  height: 100vh;
+  overflow: hidden;
+  background: var(--bg);
+}
+
+.rcp-preview-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  min-height: 66px;
+  padding: 10px 16px;
+  border-bottom: 1px solid var(--border);
+  background: #0e151f;
+}
+
+.rcp-preview-title {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+}
+
+.rcp-preview-title strong {
+  font-family: Syncopate, Inter, sans-serif;
+  font-size: 0.82rem;
+  letter-spacing: 0.04em;
+}
+
+.rcp-preview-title span {
+  color: var(--muted);
+  font-size: 0.74rem;
+}
+
+.rcp-preview-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.rcp-preview-actions .button.is-selected {
+  border-color: var(--accent);
+  color: var(--accent-hover);
+}
+
+.rcp-preview-stage {
+  min-height: 0;
+  padding: 14px;
+}
+
+.rcp-preview-stage iframe {
+  width: 100%;
+  height: 100%;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--bg);
+}
+
+.rcp-preview-mobile .rcp-preview-stage {
+  display: grid;
+  justify-items: center;
+}
+
+.rcp-preview-mobile .rcp-preview-stage iframe {
+  width: 430px;
+  max-width: 100%;
+}
+
+/* ---------------------------------------------------------------------------
+   E and F: candidate B with everything on one line.
+   --------------------------------------------------------------------------- */
+
+/* The group takes the library label's place. Krea 2 names every LoRA this application publishes,
+   so it told a reader nothing; the group is the fact that changes how the reel index is ordered. */
+.rcp-bar-group {
+  padding: 1px 7px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  color: var(--text-soft) !important;
+  font-size: 0.7rem !important;
+}
+
+/* The count belongs to the reel being named, so it sits with the name rather than beside the
+   controls that act on it. */
+.rcp-bar-identity .rcp-count {
+  color: var(--muted);
+}
+
+/* A hairline between the generation switches and the LoRA's acts, so two groups of controls on
+   one line do not read as a single undifferentiated row. */
+.rcp-bar-rule {
+  width: 1px;
+  align-self: stretch;
+  margin: 2px 2px;
+  background: var(--border);
+}
+
+.rcp-bar-actions .button {
+  min-height: 28px;
+  padding: 0 10px;
+  font-size: 0.74rem;
+  white-space: nowrap;
+}
+
+.rcp-bar-actions .destructive {
+  color: var(--danger);
+}
+
+.rcp-lora-icon {
+  width: 30px;
+  height: 30px;
+  flex: 0 0 30px;
+}
+
+.rcp-lora-icon svg {
+  width: 15px;
+  height: 15px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.7;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.rcp-lora-icon.is-destructive {
+  color: var(--danger);
+}
+
+@media (max-width: 1100px) {
+  /* The line gives up its single-row shape before it gives up legibility: the identity wraps
+     above the controls rather than squeezing either into an ellipsis. */
+  .rcp-bar {
+    flex-wrap: wrap;
+    row-gap: 9px;
+  }
+
+  .rcp-bar-identity,
+  .rcp-bar-actions {
+    flex: 1 1 100%;
+  }
+
+  .rcp-bar-actions {
+    flex-wrap: wrap;
+  }
+
+  .rcp-bar-rule {
+    display: none;
+  }
+}
+
+/* ---------------------------------------------------------------------------
+   G, H and I: resolving the two-switch confusion.
+   --------------------------------------------------------------------------- */
+
+/* G. A segmented control borrows the gallery layout control's own chrome, so a three-position
+   choice here is the same picture as the By Prompt / By Checkpoint / By Sequence choice above a
+   personal gallery. */
+.rcp-segmented {
+  display: inline-flex;
+  flex: 0 0 auto;
+  padding: 3px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface-0);
+}
+
+.rcp-segmented button {
+  min-height: 26px;
+  padding: 3px 11px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--muted);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.rcp-segmented button[aria-checked="true"] {
+  background: var(--surface-3);
+  color: var(--text);
+}
+
+/* H. The dependency, drawn. "Generate now" is indented and labelled with its scope, because it
+   is not a peer of "Automatic generation" — turning it on is what resumes a paused worker. */
+.rcp-dependant {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding-left: 12px;
+  border-left: 2px solid var(--border);
+}
+
+.rcp-dependant .rcp-switch-name {
+  color: var(--muted);
+  font-weight: 500;
+}
+
+.rcp-dependant-note {
+  color: var(--muted);
+  font-size: 0.68rem;
+  white-space: nowrap;
+}
