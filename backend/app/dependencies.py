@@ -154,6 +154,14 @@ PASSIVE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
 # Lookup is a passive POST used by gallery rendering, not user activity.
 PASSIVE_PATHS = frozenset({"/api/gallery/prompt-groups/lookup"})
 
+# The browser's coalesced report of genuine input. It is activity like any other -- it restarts
+# the quiet period and preempts an idle attempt, as [docs/demo-reel.md](demo-reel.md) documents --
+# but it is not the user doing work in the application. While "generate now" is set the appliance
+# has been told to keep making images while the user is around, so this one route refreshes the
+# durable timer without interrupting the in-progress attempt or ending the override; every other
+# state-changing request is work, which ends "generate now" and returns the reel to its timer.
+INPUT_REPORT_PATH = "/api/activity"
+
 
 def marks_user_activity(request: Request) -> bool:
     """Whether this request is the user doing work, which idle generation must yield to.
@@ -185,7 +193,7 @@ async def require_ready_csrf(
         service.foreground_requests += 1
     try:
         if not passive:
-            await service.activity()
+            await service.activity(input_report=request.url.path == INPUT_REPORT_PATH)
         yield context
     finally:
         if not passive:

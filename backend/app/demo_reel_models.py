@@ -15,6 +15,11 @@ class DemoReelConfig(Base):
     id: Mapped[int] = mapped_column(Integer, primary_key=True, default=1)
     revision: Mapped[int] = mapped_column(Integer, default=0)
     paused: Mapped[bool] = mapped_column(Boolean, default=False)
+    # The administrator's "generate now": while it is set the idle worker dispatches without
+    # waiting out the quiet period. One appliance-wide switch, like `paused`, because the idle
+    # worker is one; it ends when real work in the application does, or when someone chooses
+    # "back to automatic", and it survives a restart because the decision does not.
+    generate_now: Mapped[bool] = mapped_column(Boolean, default=False)
     rating_user_id: Mapped[str | None] = mapped_column(
         String(36), ForeignKey("users.id", ondelete="SET NULL")
     )

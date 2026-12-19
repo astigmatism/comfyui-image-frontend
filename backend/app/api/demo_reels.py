@@ -79,7 +79,9 @@ def set_lora_demo_reel(
 
 @router.post("/activity", status_code=204)
 async def activity(_: Annotated[AuthContext, Depends(require_ready_csrf)]) -> None:
-    # The dependency records activity before yielding, including immediate preemption.
+    # The dependency records activity before yielding, including immediate preemption -- unless
+    # "generate now" is set, in which case the report only refreshes the durable timer, because
+    # the appliance was told to keep making images while the user is around.
     return None
 
 
@@ -126,6 +128,9 @@ def action(
     from the reel for everyone and asks for a replacement, which no personal endpoint can promise.
     ``delete`` and ``regenerate`` take a selection's worth of ids at once, so an administrator
     can clear a reel out in one act and let the idle worker fill every emptied slot again.
+    ``pause``/``resume`` and ``generate_now``/``back_to_auto`` are the appliance's two idle
+    switches: one stops or restarts the worker, and the other starts it immediately without the
+    quiet period or hands it back to the timer.
     """
 
     lock_user_state(session)
@@ -133,7 +138,7 @@ def action(
     service = container.demo_reels
     if context.user.role != UserRole.ADMIN:
         raise AppError("forbidden", "Administrator access is required.", status_code=403)
-    if payload.action in {"pause", "resume"}:
+    if payload.action in {"pause", "resume", "generate_now", "back_to_auto"}:
         config = service.config(session)
         if payload.revision != config.revision:
             raise AppError(
@@ -141,7 +146,21 @@ def action(
                 "Demo Reel settings changed elsewhere. Refresh before trying again.",
                 status_code=409,
             )
-        config.paused = payload.action == "pause"
+        if payload.action == "pause":
+            config.paused = True
+        elif payload.action == "resume":
+            config.paused = False
+        elif payload.action == "generate_now":
+            # "Show me progress" is one intent: a paused worker resumes and generates now in
+            # the same revision-checked act, and the strip and the settings switch show the
+            # new state rather than leaving two switches in contradiction.
+            config.paused = False
+            config.generate_now = True
+        else:
+            # Back to the automatic routine. This request's own activity has already retired
+            # any in-progress attempt and reset the quiet period, so a full five minutes are
+            # required again before the idle worker takes over on its own.
+            config.generate_now = False
         config.revision += 1
         session.commit()
         return {"generation_ids": []}

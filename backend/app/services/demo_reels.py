@@ -284,14 +284,32 @@ class DemoReelService:
             # Discard is durable even if safe interruption is temporarily unavailable.
             logger.info("demo_reel_interrupt_deferred", extra={"instance_id": instance})
 
-    async def activity(self) -> None:
+    async def activity(self, *, input_report: bool = False) -> None:
         if not self._configured:
             return
 
         def transaction() -> list[tuple[str, str]]:
             with self.container.db.session_factory() as session:
                 lock_user_state(session)
-                targets = record_activity(session)
+                config = session.get(DemoReelConfig, 1)
+                now = utcnow()
+                if config is not None and config.generate_now:
+                    if input_report:
+                        # The browser's report of genuine input, while the appliance is
+                        # generating on demand: it only refreshes the durable timer. The
+                        # user asked for images now and to keep making them while they are
+                        # around, so a pointer or a keypress neither interrupts the attempt
+                        # nor ends the override.
+                        config.last_activity_at = now
+                        session.commit()
+                        return []
+                    # Work in the application -- submitting a generation, saving settings,
+                    # any other state-changing request -- ends "generate now". The attempt
+                    # below is retired by the activity it accompanies, and the appliance
+                    # returns to its automatic routine: a full quiet period is required
+                    # again before the idle worker takes over on its own.
+                    config.generate_now = False
+                targets = record_activity(session, now)
                 session.commit()
                 return targets
 
@@ -774,7 +792,14 @@ class DemoReelService:
                 and config.rating_user_id is not None
                 and (rating_owner := session.get(User, config.rating_user_id)) is not None
                 and rating_owner.state == UserState.ACTIVE
-                and (now - aware(config.last_activity_at)).total_seconds() >= self.idle_seconds
+                and (
+                    # "Generate now" replaces the quiet period for as long as it is set: the
+                    # worker dispatches on the next step instead of waiting for five minutes
+                    # of inactivity. Everything after this gate -- one attempt at a time, the
+                    # slot-first order, the backoff, the pool -- is unchanged.
+                    config.generate_now
+                    or (now - aware(config.last_activity_at)).total_seconds() >= self.idle_seconds
+                )
             ):
                 active = session.scalar(
                     select(Generation.id)
@@ -1011,6 +1036,7 @@ class DemoReelService:
         config.recipes = recipes
         config.strengths = copy.deepcopy(payload.strengths)
         config.paused = payload.paused
+        config.generate_now = payload.generate_now
         config.revision += 1
         record_activity(session)
         candidates, _ = self.reconcile(session, config)
@@ -1096,6 +1122,7 @@ class DemoReelService:
         return {
             "revision": config.revision,
             "paused": config.paused,
+            "generate_now": config.generate_now,
             "rating_user_id": config.rating_user_id,
             "rating_username": owner.username if owner else None,
             "thumbnail_checkpoint_id": config.thumbnail_checkpoint_id,
@@ -1225,8 +1252,9 @@ class DemoReelService:
 
         The images themselves come from the gallery's own paged read of the reel's collection.
         What an image cannot show lives here: how many pictures the reel still owes, the slot and
-        checkpoint behind each missing one, and the revision an administrator needs to pause or
-        resume the worker without opening the settings.
+        checkpoint behind each missing one, the revision an administrator needs to pause or
+        resume the worker without opening the settings, whether "generate now" is set, and the
+        seconds left in the automatic quiet period for the strip to count down.
         """
 
         lock_user_state(session)
@@ -1264,6 +1292,23 @@ class DemoReelService:
         )
         viewer = session.get(User, viewer_id)
         admin = viewer is not None and viewer.role == UserRole.ADMIN
+        now = utcnow()
+        # The countdown the strip ticks while the automatic quiet period is still running: the
+        # seconds left before the idle worker would take over on its own. NULL whenever that
+        # wait is not what stands between the reel and its next image -- generating now, paused,
+        # switched off, no rating account, or nothing configured to make -- so the strip shows a
+        # number only when the number means something.
+        idle_remaining_seconds = None
+        if (
+            config.slots
+            and not config.paused
+            and not config.generate_now
+            and not reel.disabled
+            and not rating_unavailable
+        ):
+            idle_remaining_seconds = max(
+                0.0, self.idle_seconds - (now - aware(config.last_activity_at)).total_seconds()
+            )
         result = {
             "library_key": library_key,
             "lora_identity": identity,
@@ -1281,6 +1326,9 @@ class DemoReelService:
             "completed": sum(state == "ready" for state in states),
             "expected": len(states),
             "paused": config.paused,
+            "generate_now": config.generate_now,
+            "idle_seconds": self.idle_seconds,
+            "idle_remaining_seconds": idle_remaining_seconds,
             "revision": config.revision,
             "demo_reel_enabled": not reel.disabled,
             "can_manage": admin,

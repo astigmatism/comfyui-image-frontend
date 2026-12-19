@@ -353,6 +353,16 @@ order — numbering each reel on its own, because the order only means anything 
 image and no file is read or rewritten by it, the entry signature does not include it, and a
 downgrade simply forgets the order and the wall returns to the gallery's acceptance order.
 
+Migration `d4e8f2a6b193` adds `demo_reel_config.generate_now`: the administrator's "generate
+now", the override that makes the idle worker dispatch without waiting out the quiet period. It
+lives in the singleton configuration beside `paused` because the idle worker is one appliance-wide
+switch rather than one per LoRA, and it is a durable FALSE-defaulted boolean because the decision
+to generate now is not a decision that expires with the process: a restart keeps it and the worker
+begins again at once. Nothing derives from it — no entry, signature, image, or file is read or
+rewritten by the upgrade — so a downgrade simply forgets the override and every installation
+returns to waiting out the quiet period, with the images an in-progress override had produced
+staying where they are.
+
 Shared artifacts remain ordinary generation artifacts under the internal owner, and a reel's
 collection is the whole of the sharing rule. `services/shared_reads.py` answers, out of
 `demo_reels` alone, whether the collection a viewer is reading is a reel's; every read that takes

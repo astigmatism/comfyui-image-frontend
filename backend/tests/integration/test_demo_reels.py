@@ -31,6 +31,7 @@ from tests.publication_fixtures import moody_lora_library_files
 SETTINGS_FIELDS = [
     "revision",
     "paused",
+    "generate_now",
     "rating_user_id",
     "thumbnail_checkpoint_id",
     "qualifying_checkpoint_ids",
@@ -546,6 +547,256 @@ def test_polling_reads_leave_the_quiet_period_alone_and_reported_input_restarts_
     assert stamp() > quiet
     service.step()
     assert len(jobs(client)) == 1
+
+
+def test_generate_now_starts_immediately_and_work_returns_the_reel_to_its_timer(reel_client):
+    client, detail, _, _ = reel_client
+    _, path = configure(client, detail)
+    container = client.app.state.container
+    client.portal.call(container.worker.stop)
+    headers = {"X-CSRF-Token": csrf(client)}
+
+    # Freshly configured, the quiet period is still running, so nothing is produced yet.
+    tick(client)
+    assert not jobs(client)
+    view = client.get(f"{path}/status").json()
+    assert not view["generate_now"]
+    assert view["idle_remaining_seconds"] > 0
+
+    # "Generate now" starts the worker without waiting the quiet period out.
+    result = client.post(
+        path + "/actions",
+        headers=headers,
+        json={"action": "generate_now", "revision": view["revision"]},
+    )
+    assert result.status_code == 200, result.text
+    tick(client)
+    assert len(jobs(client)) == 1
+    view = client.get(f"{path}/status").json()
+    assert view["generate_now"]
+    # While the override is set the countdown has nothing to count: the wait was skipped.
+    assert view["idle_remaining_seconds"] is None
+
+    # Real work in the application -- even as small as creating a folder -- retires the
+    # in-flight attempt and hands the reel back to its automatic routine.
+    assert (
+        client.post("/api/collections", headers=headers, json={"name": "Work"}).status_code == 201
+    )
+    view = client.get(f"{path}/status").json()
+    assert not view["generate_now"]
+    tick(client)
+    # The retired attempt is cleaned up, and the timer runs again: nothing new until a full
+    # quiet period has passed since the work.
+    assert not jobs(client)
+    tick(client, quiet=True)
+    assert len(jobs(client)) == 1
+
+
+def test_reported_input_does_not_interrupt_generating_now(reel_client):
+    client, detail, _, _ = reel_client
+    _, path = configure(client, detail)
+    container = client.app.state.container
+    client.portal.call(container.worker.stop)
+    headers = {"X-CSRF-Token": csrf(client)}
+
+    def stamp():
+        with container.db.session_factory() as session:
+            return session.get(DemoReelConfig, 1).last_activity_at
+
+    assert (
+        client.post(
+            path + "/actions",
+            headers=headers,
+            json={
+                "action": "generate_now",
+                "revision": client.get(f"{path}/status").json()["revision"],
+            },
+        ).status_code
+        == 200
+    )
+    tick(client)
+    assert len(jobs(client)) == 1
+    before = stamp()
+
+    # A mere report of input refreshes the durable timer, but the appliance was told to keep
+    # making images while the user is around: the attempt continues and the override stays,
+    # so the user can watch the image arrive without holding the mouse perfectly still.
+    assert client.post("/api/activity", headers=headers).status_code == 204
+    assert stamp() > before
+    view = client.get(f"{path}/status").json()
+    assert view["generate_now"]
+    job = jobs(client)[0]
+    assert job.status in ACTIVE_STATUSES
+    tick(client)
+    assert len(jobs(client)) == 1
+    assert jobs(client)[0].id == job.id
+
+    # The same report outside "generate now" still preempts, exactly as it always has. The
+    # retired attempt is terminal and cleaned up, so the quiet period produces one fresh job.
+    assert (
+        client.post(
+            path + "/actions",
+            headers=headers,
+            json={"action": "back_to_auto", "revision": view["revision"]},
+        ).status_code
+        == 200
+    )
+    tick(client, quiet=True)
+    assert len(jobs(client)) == 1
+    second = jobs(client)[0]
+    assert second.id != job.id
+    reported = stamp()
+    assert client.post("/api/activity", headers=headers).status_code == 204
+    assert stamp() > reported
+    with container.db.session_factory() as session:
+        retired = session.get(Generation, second.id)
+        assert retired.status in {
+            GenerationStatus.CANCELLED_WITHOUT_ARTIFACTS,
+            GenerationStatus.CANCEL_REQUESTED,
+        }
+
+
+def test_back_to_auto_hands_the_reel_back_to_the_timer(reel_client):
+    client, detail, _, _ = reel_client
+    _, path = configure(client, detail)
+    container = client.app.state.container
+    client.portal.call(container.worker.stop)
+    headers = {"X-CSRF-Token": csrf(client)}
+
+    assert (
+        client.post(
+            path + "/actions",
+            headers=headers,
+            json={
+                "action": "generate_now",
+                "revision": client.get(f"{path}/status").json()["revision"],
+            },
+        ).status_code
+        == 200
+    )
+    tick(client)
+    assert len(jobs(client)) == 1
+
+    view = client.get(f"{path}/status").json()
+    result = client.post(
+        path + "/actions",
+        headers=headers,
+        json={"action": "back_to_auto", "revision": view["revision"]},
+    )
+    assert result.status_code == 200, result.text
+    view = client.get(f"{path}/status").json()
+    assert not view["generate_now"]
+    # The click retired the in-progress attempt like any other admin act and reset the
+    # quiet period, so the countdown is meaningful again and starts from the full wait.
+    assert view["idle_remaining_seconds"] > 0
+
+    tick(client)
+    assert not jobs(client)
+    tick(client, quiet=True)
+    assert len(jobs(client)) == 1
+
+
+def test_generate_now_is_revision_checked_and_resumes_a_paused_reel(reel_client):
+    client, detail, _, _ = reel_client
+    settings, path = configure(client, detail)
+    container = client.app.state.container
+    client.portal.call(container.worker.stop)
+    headers = {"X-CSRF-Token": csrf(client)}
+
+    # Paused: the worker is off and the countdown means nothing while the pause holds.
+    assert (
+        client.post(
+            path + "/actions",
+            headers=headers,
+            json={"action": "pause", "revision": settings["revision"]},
+        ).status_code
+        == 200
+    )
+    view = client.get(f"{path}/status").json()
+    assert view["paused"] and not view["generate_now"]
+    assert view["idle_remaining_seconds"] is None
+    tick(client, quiet=True)
+    assert not jobs(client)
+
+    # "Generate now" is one intent: a paused worker resumes and starts at once.
+    result = client.post(
+        path + "/actions",
+        headers=headers,
+        json={"action": "generate_now", "revision": view["revision"]},
+    )
+    assert result.status_code == 200, result.text
+    view = client.get(f"{path}/status").json()
+    assert not view["paused"] and view["generate_now"]
+    tick(client)
+    assert len(jobs(client)) == 1
+
+    # A stale revision cannot flip the switch from a tab that never reloaded.
+    assert (
+        client.post(
+            path + "/actions",
+            headers=headers,
+            json={"action": "back_to_auto", "revision": view["revision"] - 1},
+        ).status_code
+        == 409
+    )
+
+
+def test_generate_now_round_trips_through_the_settings(reel_client):
+    client, detail, _, _ = reel_client
+    settings, path = configure(client, detail)
+    assert not settings["generate_now"]
+
+    updated = update(client, settings, generate_now=True)
+    assert updated.status_code == 200, updated.text
+    assert updated.json()["generate_now"]
+    assert client.get("/api/admin/demo-reels").json()["generate_now"]
+
+    # The status endpoint agrees, and the countdown stands aside while the override is set.
+    view = client.get(f"{path}/status").json()
+    assert view["generate_now"] and view["idle_remaining_seconds"] is None
+
+    # An act bumps the revision, and a settings save from before it conflicts rather than
+    # clobbering the switch somebody else just moved.
+    assert (
+        client.post(
+            path + "/actions",
+            headers={"X-CSRF-Token": csrf(client)},
+            json={"action": "back_to_auto", "revision": view["revision"]},
+        ).status_code
+        == 200
+    )
+    stale = update(client, updated.json(), generate_now=False)
+    assert stale.status_code == 409
+
+
+def test_generate_now_survives_a_restart(reel_client):
+    client, detail, _, _ = reel_client
+    settings, path = configure(client, detail)
+    container = client.app.state.container
+    client.portal.call(container.worker.stop)
+
+    assert (
+        client.post(
+            f"{path}/actions",
+            headers={"X-CSRF-Token": csrf(client)},
+            json={"action": "generate_now", "revision": settings["revision"]},
+        ).status_code
+        == 200
+    )
+    tick(client)
+    first = jobs(client)[0]
+    assert len(jobs(client)) == 1
+
+    # A restart discards the unfinished attempt like any other, but the decision to generate
+    # now is durable: it survives, and the worker picks the slot up again at once.
+    restarted = DemoReelService(container)
+    client.portal.call(restarted.recover)
+    with container.db.session_factory() as session:
+        assert session.get(DemoReelConfig, 1).generate_now
+    restarted.step()
+    jobs_after = jobs(client)
+    assert len(jobs_after) == 1
+    assert jobs_after[0].id != first.id
 
 
 def test_three_failures_have_persisted_backoff_then_allow_other_work_and_manual_retry(reel_client):

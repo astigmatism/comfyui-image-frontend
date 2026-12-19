@@ -7664,8 +7664,9 @@ button.lm-summary-thumb:hover {
 .demo-reel-advanced .demo-reel-controls { padding: 12px; }
 .demo-reel-family-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; margin: 0; padding-top: 12px; border-top: 1px solid var(--border); font-size: .74rem; }
 .demo-reel-family-foot .button { min-height: 30px; padding: 0 10px; font-size: .74rem; }
-.demo-reel-grading { display: grid; grid-template-columns: minmax(180px, 260px) minmax(180px, 300px) auto; justify-content: space-between; gap: 8px 20px; margin: 0 14px; padding: 14px 0 0; border-top: 1px solid var(--border); }
+.demo-reel-grading { display: grid; grid-template-columns: minmax(180px, 260px) minmax(180px, 300px) auto auto; justify-content: space-between; gap: 8px 20px; margin: 0 14px; padding: 14px 0 0; border-top: 1px solid var(--border); }
 .demo-reel-pause { align-self: end; padding-bottom: 4px; font-size: .8rem; font-weight: 600; }
+.demo-reel-generate-now { align-self: end; padding-bottom: 4px; font-size: .8rem; font-weight: 600; }
 .demo-reel-grading .demo-reel-help { grid-column: 1/-1; }
 @media (max-width: 800px) {
   /* A family's one-line summary is worth a row of its own rather than a
@@ -7720,6 +7721,7 @@ button.lm-summary-thumb:hover {
 .demo-reel-status { display: grid; gap: 6px; align-content: start; margin: 0 0 var(--space-4); padding: 10px 12px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface-1); font-size: .78rem; color: var(--text-soft); }
 .demo-reel-status[hidden] { display: none; }
 .demo-reel-status-summary { margin: 0; color: var(--text); font-weight: 650; overflow-wrap: anywhere; }
+.demo-reel-status-countdown { color: var(--muted); font-weight: 500; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .demo-reel-status-message, .demo-reel-status-note { margin: 0; overflow-wrap: anywhere; }
 .demo-reel-status-note { color: var(--muted); font-style: italic; }
 .demo-reel-status-entries { display: grid; gap: 2px; margin: 0; padding: 0; list-style: none; overflow-wrap: anywhere; }

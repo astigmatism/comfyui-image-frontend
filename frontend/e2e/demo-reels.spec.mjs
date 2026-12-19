@@ -7,7 +7,7 @@ test.afterEach(async ({ page }) => {
   const headers = { "X-CSRF-Token": session.csrf_token };
   if (originalSettings) {
     const current = await (await page.request.get("/api/admin/demo-reels")).json();
-    const data = Object.fromEntries(["paused", "rating_user_id", "thumbnail_checkpoint_id", "qualifying_checkpoint_ids", "slots", "recipes", "strengths"].map((key) => [key, originalSettings[key]]));
+    const data = Object.fromEntries(["paused", "generate_now", "rating_user_id", "thumbnail_checkpoint_id", "qualifying_checkpoint_ids", "slots", "recipes", "strengths"].map((key) => [key, originalSettings[key]]));
     await page.request.put("/api/admin/demo-reels", { headers, data: { ...data, revision: current.revision } });
   }
   originalSettings = null;
@@ -587,6 +587,68 @@ test("a Demo Reel is browsed in the main gallery, and a shared image offers only
   expect(errors).toEqual([]);
 });
 
+// The strip answers "why am I waiting" two ways: with a number while the automatic quiet period
+// runs, and with a switch that skips it. "Generate now" starts the worker at once, and the
+// appliance goes back onto its timer when the user does real work or chooses "Back to automatic"
+// right here - the two directions of the one override, quoted by the revision this view read.
+test("the strip counts the quiet period down and offers Generate now in its place", async ({ page }) => {
+  test.setTimeout(90_000);
+  const errors = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  const fixture = await reelApi(page);
+  fixture.status = {
+    ...fixture.status,
+    status: "waiting",
+    completed: 0,
+    expected: 3,
+    entries: [
+      { slot_id: "s1", checkpoint_id: "flux", checkpoint_label: "Flux Dev", state: "missing", error: null, generation_id: null },
+      { slot_id: "s1", checkpoint_id: "realvis", checkpoint_label: "Realvis", state: "missing", error: null, generation_id: null },
+      { slot_id: "s2", checkpoint_id: "flux", checkpoint_label: "Flux Dev", state: "blocked", error: "The workflow has no checkpoint input", generation_id: null },
+    ],
+    generate_now: false,
+    idle_seconds: 300,
+    idle_remaining_seconds: 272,
+  };
+  await page.goto("/");
+  await expect(page.locator("#gallery")).toBeVisible();
+  await page.evaluate((id) => { window.location.hash = `#/c/${id}`; }, reelCollection);
+  const strip = page.locator("#demo-reel-status");
+  // While the automatic wait runs, the strip says so out loud: the wait has a number on it,
+  // beside the word for it and the count of what the reel still owes.
+  await expect(strip.locator(".demo-reel-status-summary")).toContainText("waiting · 0 of 3 images");
+  const countdown = strip.locator("[data-reel-countdown]");
+  await expect(countdown).toHaveText(/starts in 4:3\d/, { timeout: 15_000 });
+  // The countdown is a live tick between polls, not a still number.
+  const before = await countdown.textContent();
+  await page.waitForTimeout(2_200);
+  expect(await countdown.textContent()).not.toEqual(before);
+  // The administrator's switch leads the row: it starts the worker without the wait.
+  const generate = strip.getByRole("button", { name: "Generate now", exact: true });
+  await expect(generate).toBeVisible();
+  await generate.click();
+  await expect.poll(() => fixture.hits.actions.at(-1)).toEqual({
+    action: "generate_now",
+    generation_ids: [],
+    revision: 3,
+  });
+  fixture.status = { ...fixture.status, generate_now: true };
+  await page.reload();
+  await page.evaluate((id) => { window.location.hash = `#/c/${id}`; }, reelCollection);
+  const automatic = strip.getByRole("button", { name: "Back to automatic", exact: true });
+  await expect(automatic).toBeVisible({ timeout: 15_000 });
+  // While "generate now" is set there is nothing to count down - the wait was skipped - and the
+  // switch offers the way back to the timer instead.
+  await expect(strip.locator("[data-reel-countdown]")).toHaveCount(0);
+  await automatic.click();
+  await expect.poll(() => fixture.hits.actions.at(-1)).toEqual({
+    action: "back_to_auto",
+    generation_ids: [],
+    revision: 3,
+  });
+  expect(errors).toEqual([]);
+});
+
 
 // A reel is the appliance's collection, and it is a browseable one only while its LoRA is on the
 // reel: switching it off retires the images for everyone, and the views that named it go too.
@@ -713,7 +775,7 @@ test("the settings choose which graded checkpoints are developed, and the list s
   })).ok()).toBe(true);
   const send = async (changes) => {
     const current = await (await page.request.get("/api/admin/demo-reels")).json();
-    const data = Object.fromEntries(["paused", "rating_user_id", "thumbnail_checkpoint_id", "qualifying_checkpoint_ids", "slots", "recipes", "strengths"].map((key) => [key, current[key]]));
+    const data = Object.fromEntries(["paused", "generate_now", "rating_user_id", "thumbnail_checkpoint_id", "qualifying_checkpoint_ids", "slots", "recipes", "strengths"].map((key) => [key, current[key]]));
     const answer = await page.request.put("/api/admin/demo-reels", {
       headers: { "X-CSRF-Token": session.csrf_token },
       data: { ...data, revision: current.revision, ...changes },

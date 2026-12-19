@@ -5,6 +5,7 @@ import {
   demoReelDraftRestore,
   demoReelDraftStash,
   demoReelEmptyMarkup,
+  demoReelIdleCountdown,
   demoReelIndexMarkup,
   demoReelPath,
   demoReelRerunApi,
@@ -14,6 +15,7 @@ import {
   demoReelStatusStripMarkup,
   demoReelToolbarTools,
   expandDemoReelPrompt,
+  formatIdleCountdown,
   moveDemoReelSlot,
   normalizeReelIndexSort,
   reelForCollection,
@@ -104,26 +106,59 @@ test("the strip shows five entries and counts the rest, because the queue length
   assert.doesNotMatch(demoReelStatusStripMarkup(status()), /<li>/);
 });
 
-test("an administrator gets the switch, the retry and the settings; everyone else gets one sentence", () => {
+test("an administrator gets the switches, the retry and the settings; everyone else gets one sentence", () => {
   const user = demoReelStatusStripMarkup(status());
   assert.doesNotMatch(user, /data-action="demo-reel-/);
   assert.match(user, /<p class="demo-reel-status-note">These images are made by the appliance while the machine is idle\.<\/p>/);
   const admin = demoReelStatusStripMarkup(status({ can_manage: true }));
-  assert.deepEqual([...admin.matchAll(/data-action="(demo-reel-[a-z]+)"/g)].map((match) => match[1]), [
-    "demo-reel-pause", "demo-reel-retry", "demo-reel-settings",
+  assert.deepEqual([...admin.matchAll(/data-action="(demo-reel-[a-z-]+)"/g)].map((match) => match[1]), [
+    "demo-reel-generate-now", "demo-reel-pause", "demo-reel-retry", "demo-reel-settings",
   ]);
-  // The three acts belong to one line above the images rather than to three rows of it, which is
+  // The acts belong to one line above the images rather than to rows of it, which is
   // what the strip's grid does to anything it is handed loose.
   assert.match(admin, /<span class="demo-reel-status-actions"><button[\s\S]*?data-action="demo-reel-settings"[\s\S]*?<\/span>$/);
-  // Pause and resume are one switch, so the strip offers the position it is not in.
+  // Pause and resume are one switch, so the strip offers the position it is not in, and
+  // "generate now" and "back to automatic" are the same kind of pair.
   const paused = demoReelStatusStripMarkup(status({ can_manage: true, paused: true }));
   assert.match(paused, /data-action="demo-reel-resume"/);
   assert.doesNotMatch(paused, /data-action="demo-reel-pause"/);
+  const generatingNow = demoReelStatusStripMarkup(status({ can_manage: true, generate_now: true }));
+  assert.match(generatingNow, /data-action="demo-reel-back-to-auto"[^>]*>Back to automatic</);
+  assert.doesNotMatch(generatingNow, /data-action="demo-reel-generate-now"/);
+  assert.match(
+    demoReelStatusStripMarkup(status({ can_manage: true })),
+    /data-action="demo-reel-generate-now"[^>]*>Generate now</,
+  );
   // The server's own explanation of why nothing is happening travels with the word for it.
   assert.match(demoReelStatusStripMarkup(status({ message: "No workflow has a checkpoint input." })), /demo-reel-status-message[^>]*>No workflow has a checkpoint input\.<\/p>/);
   // Nothing read, nothing to say - unless the read itself failed.
   assert.equal(demoReelStatusStripMarkup(null), "");
   assert.match(demoReelStatusStripMarkup(null, { error: "Demo Reels are disabled." }), /demo-reel-status-message[^>]*>Demo Reels are disabled\.<\/p>/);
+});
+
+test("the quiet period counts down on the strip, and only while the automatic wait is what stands in the way", () => {
+  assert.equal(formatIdleCountdown(300), "5:00");
+  assert.equal(formatIdleCountdown(272), "4:32");
+  assert.equal(formatIdleCountdown(0.4), "0:01");
+  assert.equal(formatIdleCountdown(0), "0:00");
+  assert.equal(formatIdleCountdown(undefined), "0:00");
+  // The countdown belongs to the automatic wait: a waiting reel whose remaining time the
+  // server sent counts it, and nothing else does - not generating now, not paused, not a
+  // payload with no number in it, and not a reel the appliance is already working on.
+  assert.equal(demoReelIdleCountdown(status({ status: "waiting", idle_remaining_seconds: 272 })), "4:32");
+  assert.equal(demoReelIdleCountdown(status({ status: "waiting", idle_remaining_seconds: 272, generate_now: true })), null);
+  assert.equal(demoReelIdleCountdown(status({ status: "waiting", idle_remaining_seconds: 272, paused: true })), null);
+  assert.equal(demoReelIdleCountdown(status({ status: "waiting" })), null);
+  assert.equal(demoReelIdleCountdown(status({ status: "waiting", idle_remaining_seconds: 0 })), null);
+  assert.equal(demoReelIdleCountdown(status({ status: "generating", idle_remaining_seconds: 272 })), null);
+  // The strip carries it beside the summary as its own element, so the one-second tick can
+  // move it between polls without redrawing anything else, and drops it when there is none.
+  // The countdown is informational: it shows to every account reading the reel, not only to
+  // the one that can act on it.
+  const waiting = status({ status: "waiting", idle_remaining_seconds: 272 });
+  assert.match(demoReelStatusStripMarkup(waiting), /<span class="demo-reel-status-countdown" data-reel-countdown>starts in 4:32<\/span>/);
+  assert.doesNotMatch(demoReelStatusStripMarkup(status({ status: "waiting" })), /data-reel-countdown/);
+  assert.match(demoReelStatusStripMarkup(status({ status: "waiting", idle_remaining_seconds: 272, can_manage: true })), /data-reel-countdown/);
 });
 
 test("an empty reel says whether it is off or merely waiting for an idle period", () => {
@@ -343,6 +378,26 @@ test("settings keep random seeds implicit and offer independent prompt save and 
   assert.match(markup, /data-demo-slot-handle/);
   assert.match(markup, /data-demo-action="cancel-settings"/);
   assert.match(markup, /data-demo-resolution="width"/);
+});
+
+test("the settings carry the Generate now switch beside the pause one, and say when it ends", () => {
+  const config = { slots: [], recipes: {}, strengths: {}, libraries: [] };
+  const off = demoReelSettingsMarkup({ ...config, generate_now: false }, {}, {}, []);
+  const on = demoReelSettingsMarkup({ ...config, generate_now: true }, {}, {}, []);
+  // The switch renders the saved position, and sits with the other appliance switch it pairs
+  // with: pause and generate-now are the two switches over the one idle worker.
+  assert.match(off, /<label class="switch demo-reel-pause">[\s\S]*?<label class="switch demo-reel-generate-now">/);
+  assert.match(off, /id="demo-reel-generate-now" data-demo-generate-now\s*\/>/);
+  assert.doesNotMatch(off, /id="demo-reel-generate-now"[^>]*checked/);
+  assert.match(on, /id="demo-reel-generate-now"[^>]*checked/);
+  assert.match(on, /<em>Generate now<\/em>/);
+  // The help beside the switches says what the switch does and how it ends, because a switch
+  // nobody understands is a switch somebody leaves on.
+  assert.match(off, /Generate now starts making images immediately instead of waiting for the quiet period/);
+  assert.match(off, /it ends when you do work in the application, such as submitting a generation/);
+  assert.match(off, /Back to automatic on a reel's status strip/);
+  // The dialog's explanation of how generation happens mentions the immediate door too.
+  assert.match(off, /Images appear after everyone has been idle for \d+ minutes — or immediately, with Generate now\./);
 });
 
 test("every action the settings markup emits is one the editor dispatches", () => {

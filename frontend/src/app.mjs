@@ -6,6 +6,7 @@ import {
   demoReelRerunApi,
   demoReelRerunScope,
   demoReelStatusStripMarkup,
+  formatIdleCountdown,
   normalizeReelIndexSort,
   reelForCollection,
   REEL_INDEX_SORT_STORAGE_KEY,
@@ -198,9 +199,12 @@ let disposeThumbnails = null;
 let loraManagerController = null;
 let demoReelSettings = null;
 // There is no push channel for another account's images, so a reel's status strip polls for as
-// long as that reel is on screen and stops the moment another view replaces it.
+// long as that reel is on screen and stops the moment another view replaces it. The countdown
+// timer moves the strip's quiet-period text once a second between those polls.
 let reelStatusTimer = null;
 let reelStatusToken = 0;
+let reelCountdownTimer = null;
+let reelCountdownDeadline = 0;
 let reelsRequestToken = 0;
 let userActivityReporter = null;
 const adminLoraController = createAdminLoraController({
@@ -977,6 +981,8 @@ async function handleClick(event) {
     else if (action === "set-reel-sort") updateReelSort(target.dataset.reelSort);
     else if (action === "retry-demo-reels") void loadReels();
     else if (action === "demo-reel-settings") openReelSettings();
+    else if (action === "demo-reel-generate-now") await demoReelAction("generate_now");
+    else if (action === "demo-reel-back-to-auto") await demoReelAction("back_to_auto");
     else if (action === "demo-reel-pause") await demoReelAction("pause");
     else if (action === "demo-reel-resume") await demoReelAction("resume");
     else if (action === "demo-reel-retry") await demoReelAction("retry");
@@ -4050,6 +4056,37 @@ function stopReelStatusPolling() {
     window.clearInterval(reelStatusTimer);
     reelStatusTimer = null;
   }
+  stopReelCountdown();
+}
+
+// The strip's one-second countdown between polls: the server's remaining time is a snapshot, and
+// the text beside the summary moves on its own every second so the wait never looks frozen. The
+// next poll replaces the element with a fresher answer — or with nothing once the wait is over,
+// the reel is paused, or the appliance is generating on demand, because only the automatic wait
+// has a countdown to show.
+function stopReelCountdown() {
+  if (reelCountdownTimer !== null) {
+    window.clearInterval(reelCountdownTimer);
+    reelCountdownTimer = null;
+  }
+}
+
+function syncReelCountdown() {
+  stopReelCountdown();
+  const host = document.querySelector("#demo-reel-status");
+  const node = host?.querySelector("[data-reel-countdown]");
+  const remaining = Number(state.reelStatus?.idle_remaining_seconds);
+  if (!node || !Number.isFinite(remaining) || remaining <= 0) return;
+  reelCountdownDeadline = Date.now() + remaining * 1000;
+  reelCountdownTimer = window.setInterval(() => {
+    const left = Math.ceil((reelCountdownDeadline - Date.now()) / 1000);
+    if (left <= 0) {
+      node.textContent = "";
+      stopReelCountdown();
+      return;
+    }
+    node.textContent = `starts in ${formatIdleCountdown(left)}`;
+  }, 1000);
 }
 
 async function refreshReelStatus() {
@@ -4083,10 +4120,14 @@ function syncReelStatusStrip() {
   const markup = state.reel && !state.reelsIndex
     ? demoReelStatusStripMarkup(state.reelStatus, { error: state.reelStatusMessage })
     : "";
-  if (host.dataset.markup === markup) return;
-  host.dataset.markup = markup;
-  host.innerHTML = markup;
-  host.hidden = !markup;
+  if (host.dataset.markup !== markup) {
+    host.dataset.markup = markup;
+    host.innerHTML = markup;
+    host.hidden = !markup;
+  }
+  // Re-arm the countdown from the payload this strip was last given: a poll that changed the
+  // markup replaced the element and needs a new deadline, and an unchanged one keeps its own.
+  syncReelCountdown();
 }
 
 // The reel's own door for an administrator's act, in one POST. Pause and resume are refused

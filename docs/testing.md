@@ -320,7 +320,13 @@ fake image worker: shared eligibility and slot/checkpoint ordering, five-minute
 admission, random seeds, strength/resolution changes, prompt/tier invalidation,
 concurrent admission, restart and queued cancellation, late-output discard,
 persisted failure backoff, pause revision conflicts, and personal prompt re-runs.
-A reel's wall is tested as the fixed order it reads in: prompt slot first, then the
+The "generate now" override is covered end to end: it starts the worker before the
+quiet period has run, reported input refreshes the timer without interrupting it
+while real work retires the in-progress attempt and ends it, "back to automatic"
+hands the reel back to a fresh full quiet period, a paused worker resumes and
+generates in one act, both acts refuse a stale revision, the override round-trips
+through the settings document, and a restart keeps it while discarding the
+unfinished attempt. A reel's wall is tested as the fixed order it reads in: prompt slot first, then the
 reel's checkpoint order, whatever order the images arrived in, a checkpoint graded
 later sliding its images into their rank position rather than the top, and cursor
 paging keeping that same order across pages. Browsing is covered at the doors the
@@ -353,11 +359,15 @@ pins that every `data-demo-action` the settings markup emits is one its click
 handler dispatches on, because a header drawn with a stray name renders a button
 that does nothing at all. The reel's own views are tested as the pure functions they are: which
 collection is a reel, what each unfinished entry is waiting for with the rest counted rather than
-listed, the controls an administrator is offered against the sentence anybody else is, "switched
+listed, the controls an administrator is offered against the sentence anybody else is — including
+the generate-now and back-to-automatic pair the strip offers over the quiet period, and the
+countdown that formats in minutes and seconds and appears only while the automatic wait is what
+stands in the way — "switched
 off" against "waiting", the index and its letter placeholder, the action row a shared image
 carries, the tools a reel's toolbar withholds, the scope a reel's Prompt Re-run sends, and an
 unapplied LoRA selection that survives the walk to a reel and back only for the workflow it was
-made in.
+made in. The settings markup is pinned to render the generate-now switch from the saved
+position beside the pause one, with the help text saying when the switch ends.
 `frontend/e2e/demo-reels.spec.mjs` saves settings through the real API, checks keyboard
 reordering, the slot header's own reorder and delete buttons with a declined and an
 accepted confirmation, and mobile layout, and preserves picker drafts across the walk into a
@@ -370,7 +380,11 @@ in the browser that chose it, a tile opens the collection read in the reel's fix
 sections headed by the prompt slots' titles with the layout control stepped aside
 and the strip above its grid, the strip fits the
 viewport at phone width, an ordinary account is offered no pause and no retry, and an
-administrator's pause and retry quote the revision the strip just read. Copy is offered as copy
+administrator's pause and retry quote the revision the strip just read. A separate journey watches
+the strip answer "why am I waiting" both ways: the quiet period counts down on the summary as a
+live tick while the automatic wait runs, the administrator's generate-now switch leads the row and
+quotes the revision it read, and once the override is set the countdown stands aside and the
+switch offers back to automatic, which quotes the revision the same way. Copy is offered as copy
 alone, an administrator's selection deletes the reel's images in one act through the reel's own
 actions route while an ordinary account is offered no delete at all, Prompt Re-run previews
 through the reel and runs into the account doing it, the polling

@@ -37,6 +37,10 @@ class DemoReelRecipe(APIModel):
 class DemoReelUpdate(APIModel):
     revision: int = Field(ge=0)
     paused: bool = False
+    # The administrator's "generate now" switch, saved with the rest of the settings the same way
+    # the pause switch is. Saving is a work act: it clears an in-progress generate-now the way any
+    # other work does, and this document is what puts it back.
+    generate_now: bool = False
     rating_user_id: UUID | None = None
     thumbnail_checkpoint_id: str | None = Field(default=None, max_length=68)
     # None is "automatic": develop every checkpoint the rating account ranks A or B. A list, even
@@ -76,9 +80,16 @@ class DemoReelAction(APIModel):
     Personal acts — favoriting, downloading, copying — are gallery acts on a gallery full of
     other people's images, and they read and write the account's own rows. These change what the
     reel is developing, so only an administrator performs them, and only here.
+
+    ``pause``/``resume`` and ``generate_now``/``back_to_auto`` are two appliance-wide switches:
+    one stops or restarts the idle worker, and the other starts it immediately without the quiet
+    period or hands it back to the timer. ``generate_now`` resumes a paused worker as one act,
+    because "show me progress" is one intent. All four are revision-checked like the settings.
     """
 
-    action: Literal["delete", "regenerate", "retry", "pause", "resume"]
+    action: Literal[
+        "delete", "regenerate", "retry", "pause", "resume", "generate_now", "back_to_auto"
+    ]
     generation_ids: list[str] = Field(default_factory=list, max_length=1000)
     revision: int | None = Field(default=None, ge=0)
 
