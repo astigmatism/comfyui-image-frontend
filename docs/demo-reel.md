@@ -38,27 +38,71 @@ favorite, download, copy, recall, and re-run them, and cannot move them: moving 
 is looking at is not a personal act. Deleting is the appliance owner's exception. An
 administrator's selection toolbar offers **Delete**, and the act retires the selected images on
 the reel itself for every account, asking the idle worker for fresh replacements — one image or
-a whole selection at a time (see Actions and invalidation). What a reel still owes, and what is wrong
-with it, is the reel's business, so the strip above its grid says how complete it is and offers an
-administrator **Generate now**, **Pause**, **Resume**, **Retry**, and **Demo Reel settings**, while
-any other account reads the same progress with no buttons. While the automatic quiet period is
-still running the strip counts it down — "starts in 4:32" — so the wait is never blind, and the
-countdown is information rather than a control: every account sees it, and it appears only while
-the timer is what stands between the reel and its next image. Pause and Generate now are the idle
-worker's own switches, and the appliance has one of each rather than one per LoRA, so the switch
-on a reel's strip governs them all, and the word the strip shows is the word the settings report.
-The strip re-reads the reel every few seconds, as the dialog it replaces did, because another
-account's idle work never arrives on this browser's stream.
+a whole selection at a time (see Actions and invalidation).
+
+What a reel still owes is the reel's business, and the reel says so by drawing it. A checkpoint
+with no picture is an empty frame standing in the position its image will take, inside the prompt
+slot's own section and captioned with the checkpoint that will make it, ranked the way a finished
+card is. It is not a card a person can act on — there is no image to open, favourite, copy or
+delete — so it carries no action row and no selection control, and it is announced as what it is.
+A slot with no pictures at all still has its section, because a brand-new reel is otherwise an
+empty page that explains nothing. The wall therefore reports its own completeness, and the count
+above it is a number rather than a narration: no status word, and no row per missing picture.
+
+Above the grid sits the reel's control bar: the LoRA's name, the group it is filed under in the
+LoRA library, and the count of images made. The model family is not named, because every LoRA in
+the appliance is published by one and naming it told a reader nothing. On the right, for an
+administrator only, is one control with three mutually exclusive positions — **Off**,
+**Automatic**, and **Now** — then the LoRA's own acts, then **Demo Reel settings**. Every other
+account reads the same bar with the count and one sentence saying where the images come from.
+
+The three positions exist because two independent appliance-wide switches could reach a state in
+which the worker generated nothing at all: paused, and asked to generate now. The appliance had to
+un-pause inside the same act to avoid the contradiction, and a reader could not tell which switch
+governed which. One control with three positions cannot express it. **Off** and **Automatic**
+govern the whole appliance, because the idle worker is one; **Now** asks for this collection only,
+and the difference is said in each position's tooltip. Choosing the position already held posts
+nothing at all.
+
+The quiet period is no longer a sentence above the images. It is a number in the count's own
+tooltip, and it appears only while the timer is what stands between the reel and its next image,
+because "starts in 4:32" is an answer to a question nobody asked out loud. The bar re-reads the
+reel every few seconds, as the dialog it replaces did, because another account's idle work never
+arrives on this browser's stream; a poll redraws the wall only when the gaps it would draw have
+changed, so frames do not flicker under a pointer that is reading them.
 
 A reel is a hidden directory of the home folder rather than a shelf in it: its collection is
 never listed among the account's own collections and is reached by name from the reel list.
 Browsing over to the LoRA library and back leaves nothing behind — selections you had not saved
 there are still waiting where you left them.
 
+## The LoRA this reel belongs to
+
+A reel is one LoRA's, and an administrator looking at its wall is looking at that LoRA's work, so
+the acts that belong to the LoRA are on the reel's control bar rather than three clicks away in
+the library: **Edit details**, **Move to group**, and **Delete LoRA**. They are the library's own
+operations over the same endpoints, with the library's own confirmations, and their labels carry no
+trailing ellipsis — these buttons fit their text, and two of the three open an in-panel
+confirmation rather than another window.
+
+The library is read when the bar is first used rather than with the reel's status, because the
+status is polled every few seconds and this data is not.
+
+Editing the **trigger word** is not a cosmetic act. Every image's prompt is the slot's text with
+`{subject}` replaced by the trigger word, and the prompt is part of what an image is, so saving a
+new trigger word invalidates this collection's pictures and the wall is re-read rather than left
+showing images that are about to be replaced. Editing the **display title** alone invalidates
+nothing.
+
+**Move to group** changes where the LoRA sits in the library, and the reel index opens in that
+order, so the LoRA's tile moves with it. **Delete LoRA** retires the reel for every account, so
+the viewer is handed back to the index of reels rather than left looking at a collection that is
+about to stop existing.
+
 ## Setup
 
 Administrators choose **Demo Reel settings** in the LoRA picker header, beside its
-close button, or from the strip above any reel they are browsing. Opened from a LoRA it
+close button, or from the control bar above any reel they are browsing. Opened from a LoRA it
 additionally offers that LoRA's own strength override inside the family card whose
 strength it replaces, named for the LoRA it applies to.
 
@@ -91,10 +135,18 @@ strength it replaces, named for the LoRA it applies to.
 8. Save. These changes are independent of selection Apply/Cancel. Canceling the
    picker does not undo saved Demo Reel settings.
 
-The settings dialog also carries the two appliance-wide switches beside the grading choices —
-**Paused/Active** and **Generate now** — and both are saved with the document. Both are offered
-as immediate controls on any reel's status strip too, which acts on the appliance right away
-rather than waiting for a Save; see Idle generation and cancellation.
+The settings dialog carries the appliance's one switch beside the grading choices —
+**Paused/Active** — and it is saved with the document. It is the same fact as the **Off** position
+on a reel's control bar, and the bar acts on it immediately rather than waiting for a Save; see
+Idle generation and cancellation.
+
+"Generate now" is not in the document, because it is not a fact the appliance shares: it is a
+request about one collection, and it travels that reel's own actions route. The dialog says where
+it went. When the reel the dialog was opened for has pictures that stopped before finishing, the
+dialog also offers **Try them again**, which posts the reel's `retry` act; the line appears only
+when there is something stuck, because a button that is always there and usually does nothing is a
+button people stop reading. The count comes from that reel's own entries rather than from the
+document's progress, which counts every reel in the appliance and would mislead.
 
 Recipes require a published seed control and cannot require uploaded images.
 Every new attempt randomizes its seed, including workflows whose normal default
@@ -114,45 +166,59 @@ Entry, foregrounding, navigation, pointer, keyboard, touch, and scrolling input
 count. Passive polling, SSE, image loading, and programmatic scrolling do not.
 Browsers immediately report the first interaction and coalesce continued input.
 
-**Generate now** is the administrator's override for that wait, and it is a durable
-appliance-wide switch like pause: one switch for the whole worker, not one per LoRA. It is
-set from **Generate now** on a reel's status strip or from **Demo Reel settings**, and it
-makes the idle worker dispatch on its next step instead of waiting out the quiet period.
-One click expresses one intent — it resumes a paused worker and starts generating at once.
-While it is set, ordinary interaction does not interrupt it: pointer, keyboard, touch, and
-scrolling input still refresh the quiet-period timer, but they neither cancel the in-progress
-image nor end the override, because the appliance was told to keep making images while the
-user is around, and a person watching their image arrive should not have to hold the mouse
-perfectly still. What ends it is real work — submitting a generation, saving settings, or
-any other state-changing request — which retires the in-progress attempt exactly as activity
-always has and returns the reel to its automatic routine, or **Back to automatic**, which
-does the same by hand. Either way the quiet period restarts, so a full five minutes are
-required before the idle worker takes over on its own. The switch is durable: a restart
-keeps it and the worker picks the slots up again at once. It bypasses the quiet period and
-nothing else — one image still runs at a time, and the order, the backoff, the pool, and the
-appliance's other automations are unchanged. When every entry is complete it simply waits for
-the next emptied slot, and a countdown on the strip stands aside while it is set, because
-there is no wait left to count.
+**Now** is the administrator's override for that wait, and it belongs to the collection it was
+asked for. It is set from the **Now** position on that reel's control bar, and it does two things:
+it makes the idle worker dispatch on its next step instead of waiting out the quiet period, and it
+puts that collection's missing pictures ahead of every other reel's. The intent it carries is per
+collection — make *this* reel's pictures now — which is why it is not an appliance-wide switch.
+Choosing **Now** expresses one intent: the appliance is not paused underneath the request, and this
+collection is what gets made.
+
+While any reel has asked, ordinary interaction does not interrupt it: pointer, keyboard, touch,
+and scrolling input still refresh the quiet-period timer, but they neither cancel the in-progress
+image nor end the request, because the appliance was told to keep making images while the user is
+around, and a person watching their image arrive should not have to hold the mouse perfectly
+still. What ends it is real work — submitting a generation, saving settings, or any other
+state-changing request — which retires the in-progress attempt exactly as activity always has and
+clears the request on every reel that made it, or choosing **Automatic** on the reel's bar, which
+does the same by hand. Either way the quiet period restarts, so a full five minutes are required
+before the idle worker takes over on its own. The request is durable: a restart keeps it and the
+worker picks the slots up again at once. It bypasses the quiet period and changes the order and
+nothing else — one image still runs at a time, the backoff, the pool, and the appliance's other
+automations are unchanged.
+
+A request ends when the collection it was made for has nothing dispatchable left. The worker checks
+that on its next pass and clears it, because a request that stayed set would keep skipping the
+quiet period forever. A countdown stands aside while one is set, because there is no wait left to
+count.
 
 One background image runs globally. Order follows the prompt slots first: every LoRA in every
 model family has its first slot filled before any later slot starts, because a LoRA's picture in
 the library is one of its first slot's images. Within a slot the order follows model families,
 LoRA gallery order, then the developed checkpoints in the rating account's saved A then B order.
 Leaving a checkpoint out of the developed list drops its images from the matrix rather than
-reordering what is left, so the order stays a property of the grades alone. Failed
-or blocked combinations do not hold up other work. Image failures receive three
+reordering what is left, so the order stays a property of the grades alone.
+
+A collection that has asked to be generated now keeps that order inside itself and is placed ahead
+of the others: the partition is stable, so nothing is reordered within either group and the rule
+that a LoRA's library picture comes from its first slot still holds inside the reel being made.
+What changes is only which collection the worker reaches for first.
+
+Failed or blocked combinations do not hold up other work. Image failures receive three
 attempts with one-minute and five-minute retry waits. Unavailable workers wait
-without accepting an attempt. Exhausted entries are retried through the reel's
-`retry` action, and pausing is offered in **Demo Reel settings**: neither is a
-browsing concern, so the reel itself offers no button for either.
+without accepting an attempt. An entry that has exhausted its attempts stops being attempted on
+its own, and **Try them again** in **Demo Reel settings** — offered only for the reel the dialog
+was opened for, and only when that reel has such entries — posts the reel's `retry` act and puts
+them back in the queue. Pausing is the appliance's own switch and is offered in **Demo Reel
+settings** and as the **Off** position on a reel's control bar.
 
 Activity durably revokes an in-progress attempt before requesting safe targeted
 ComfyUI cancellation. Navigation does not wait for interruption. Late or partial
 output is discarded and cleaned up. Replacement attempts receive fresh random
 seeds. Already completed images survive returning to the application. Restart
-discards unfinished attempts and restarts the five-minute quiet period — unless
-**Generate now** is set, in which case the decision survives the restart and the
-worker begins again at once.
+discards unfinished attempts and restarts the five-minute quiet period — unless a
+collection has asked to be generated now, in which case the request survives the restart
+and the worker begins again at once.
 
 ## Actions and invalidation
 

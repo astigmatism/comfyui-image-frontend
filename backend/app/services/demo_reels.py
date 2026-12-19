@@ -293,22 +293,26 @@ class DemoReelService:
                 lock_user_state(session)
                 config = session.get(DemoReelConfig, 1)
                 now = utcnow()
-                if config is not None and config.generate_now:
-                    if input_report:
-                        # The browser's report of genuine input, while the appliance is
-                        # generating on demand: it only refreshes the durable timer. The
-                        # user asked for images now and to keep making them while they are
-                        # around, so a pointer or a keypress neither interrupts the attempt
-                        # nor ends the override.
-                        config.last_activity_at = now
-                        session.commit()
-                        return []
-                    # Work in the application -- submitting a generation, saving settings,
-                    # any other state-changing request -- ends "generate now". The attempt
-                    # below is retired by the activity it accompanies, and the appliance
-                    # returns to its automatic routine: a full quiet period is required
-                    # again before the idle worker takes over on its own.
-                    config.generate_now = False
+                on_demand = (
+                    list(session.scalars(select(DemoReel).where(DemoReel.on_demand.is_(True))))
+                    if config is not None
+                    else []
+                )
+                if config is not None and on_demand and input_report:
+                    # The browser's report of genuine input, while the appliance is generating on
+                    # demand: it only refreshes the durable timer. The user asked for images now
+                    # and to keep making them while they are around, so a pointer or a keypress
+                    # neither interrupts the attempt nor ends the override.
+                    config.last_activity_at = now
+                    session.commit()
+                    return []
+                # Work in the application -- submitting a generation, saving settings, any other
+                # state-changing request -- ends "generate now", on every reel that asked for it.
+                # The attempt below is retired by the activity it accompanies, and the appliance
+                # returns to its automatic routine: a full quiet period is required again before
+                # the idle worker takes over on its own.
+                for reel in on_demand:
+                    reel.on_demand = False
                 targets = record_activity(session, now)
                 session.commit()
                 return targets
@@ -781,6 +785,36 @@ class DemoReelService:
                 self.thumbnails()
                 return []
             candidates, targets = self.reconcile(session, config)
+            # "Generate now" belongs to the collection it was asked for, so a reel that asked for
+            # it is generated first and the appliance hands itself back to the timer once that
+            # reel has nothing dispatchable left. Reading the requests after reconciliation means
+            # a reel that finished during this pass is not dispatched to again. The entries are
+            # read only while a request stands, because the common case has none and the table is
+            # already large.
+            asked: list[str] = []
+            standing = [reel for reel in session.scalars(select(DemoReel)) if reel.on_demand]
+            if standing:
+                entries_by_reel: dict[str, list[DemoReelEntry]] = {}
+                for entry in session.scalars(select(DemoReelEntry)):
+                    entries_by_reel.setdefault(entry.reel_id, []).append(entry)
+                for reel in standing:
+                    if any(
+                        entry.state in {"missing", "running"}
+                        for entry in entries_by_reel.get(reel.id, [])
+                    ):
+                        asked.append(reel.id)
+                    else:
+                        reel.on_demand = False
+            if asked:
+                # A stable partition: the reel that asked keeps the slot-first order _matrix gave
+                # it, and every other reel keeps its own place behind it. Nothing is reordered
+                # within either group, so the rule that a LoRA's library picture comes from its
+                # first slot still holds inside the reel being generated.
+                priority = set(asked)
+                candidates = [
+                    *filter(lambda candidate: candidate.reel.id in priority, candidates),
+                    *filter(lambda candidate: candidate.reel.id not in priority, candidates),
+                ]
             if self.foreground_requests or self._busy(session):
                 self._was_busy = True
                 targets.extend(record_activity(session, now))
@@ -793,11 +827,11 @@ class DemoReelService:
                 and (rating_owner := session.get(User, config.rating_user_id)) is not None
                 and rating_owner.state == UserState.ACTIVE
                 and (
-                    # "Generate now" replaces the quiet period for as long as it is set: the
-                    # worker dispatches on the next step instead of waiting for five minutes
-                    # of inactivity. Everything after this gate -- one attempt at a time, the
-                    # slot-first order, the backoff, the pool -- is unchanged.
-                    config.generate_now
+                    # "Generate now" replaces the quiet period for as long as any reel has asked
+                    # for it: the worker dispatches on the next step instead of waiting for five
+                    # minutes of inactivity. Everything after this gate -- one attempt at a time,
+                    # the slot-first order, the backoff, the pool -- is unchanged.
+                    asked
                     or (now - aware(config.last_activity_at)).total_seconds() >= self.idle_seconds
                 )
             ):
@@ -1036,7 +1070,6 @@ class DemoReelService:
         config.recipes = recipes
         config.strengths = copy.deepcopy(payload.strengths)
         config.paused = payload.paused
-        config.generate_now = payload.generate_now
         config.revision += 1
         record_activity(session)
         candidates, _ = self.reconcile(session, config)
@@ -1122,7 +1155,6 @@ class DemoReelService:
         return {
             "revision": config.revision,
             "paused": config.paused,
-            "generate_now": config.generate_now,
             "rating_user_id": config.rating_user_id,
             "rating_username": owner.username if owner else None,
             "thumbnail_checkpoint_id": config.thumbnail_checkpoint_id,
@@ -1295,14 +1327,14 @@ class DemoReelService:
         now = utcnow()
         # The countdown the strip ticks while the automatic quiet period is still running: the
         # seconds left before the idle worker would take over on its own. NULL whenever that
-        # wait is not what stands between the reel and its next image -- generating now, paused,
-        # switched off, no rating account, or nothing configured to make -- so the strip shows a
-        # number only when the number means something.
+        # wait is not what stands between this reel and its next image -- this reel is being
+        # generated on demand, the appliance is paused, switched off, has no rating account, or
+        # has nothing configured to make -- so a number is shown only when it means something.
         idle_remaining_seconds = None
         if (
             config.slots
             and not config.paused
-            and not config.generate_now
+            and not reel.on_demand
             and not reel.disabled
             and not rating_unavailable
         ):
@@ -1326,7 +1358,7 @@ class DemoReelService:
             "completed": sum(state == "ready" for state in states),
             "expected": len(states),
             "paused": config.paused,
-            "generate_now": config.generate_now,
+            "on_demand": reel.on_demand,
             "idle_seconds": self.idle_seconds,
             "idle_remaining_seconds": idle_remaining_seconds,
             "revision": config.revision,

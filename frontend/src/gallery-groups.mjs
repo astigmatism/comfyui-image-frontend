@@ -33,16 +33,23 @@ export function promptRuns(generations, metadata = new Map(), { ordered = false 
   return groups;
 }
 
-export function promptGroupsMarkup(generations, cardMarkup, { metadata, collapsed, changes, ordered = false }) {
-  return promptRuns(generations, metadata, { ordered }).map((group, index) => {
+export function promptGroupsMarkup(generations, cardMarkup, { metadata, collapsed, changes, ordered = false, reelSlots = null, placeholderMarkup = null }) {
+  // A reel's wall is read in the reel's own order, and a slot with no picture yet is still a slot
+  // the reel owes pictures for. Assembling the sections from the reel's slots rather than from the
+  // cards in hand is what lets an empty slot draw its gaps: a section built from the cards alone
+  // would simply not exist until its first image arrived, which is exactly when the viewer most
+  // needs to see that it is missing.
+  const runs = promptRuns(generations, metadata, { ordered });
+  const sections = ordered && reelSlots ? reelSections(runs, reelSlots) : runs.map((group) => ({ group, gaps: [] }));
+  return sections.map(({ group, gaps }, index) => {
     const id = escapeHtml(group.id);
     const closed = collapsed.has(group.id);
     // A reel's section is headed by the prompt slot it holds: the lookup carries the slot's own
     // title for a reel's runs, and a slot the settings left unnamed reads as its "Prompt N". Its
-    // count is what it holds, because the acceptance order's runs are not what a slot is. A
-    // reel's heading is the slot's name rather than a prompt diff: the settings own the prompt
-    // and the reel shows the slot, so there is no edit between two slots to compare here.
-    const count = ordered ? group.items.length : Math.max(group.info?.generation_count || 0, group.items.length);
+    // count is what it holds, gaps included, because the acceptance order's runs are not what a
+    // slot is. A reel's heading is the slot's name rather than a prompt diff: the settings own the
+    // prompt and the reel shows the slot, so there is no edit between two slots to compare here.
+    const count = ordered ? group.items.length + gaps.length : Math.max(group.info?.generation_count || 0, group.items.length);
     const change = changes.get(group.id);
     const heading = ordered
       ? `<span class="demo-reel-index-group-name">${escapeHtml(group.info?.slot_title || `Prompt ${index + 1}`)}</span>`
@@ -50,18 +57,59 @@ export function promptGroupsMarkup(generations, cardMarkup, { metadata, collapse
         : change ? `${change.edit_count} prompt ${change.edit_count === 1 ? "change" : "changes"}` : "Prompt changes"}</button>`;
     const select = ordered ? "" : `<button type="button" class="prompt-group-select" data-prompt-group-select="${id}" role="checkbox" aria-checked="false" aria-label="Select group of ${count} generations" ${group.info ? "" : "disabled"}><span class="prompt-group-check" aria-hidden="true"></span><span>Select group</span></button>`;
     const more = !ordered && count > group.items.length ? `<button type="button" class="button low prompt-group-more" data-group-more="${id}" ${closed ? "hidden" : ""}>Load more in group · ${group.items.length} of ${count} loaded</button>` : "";
-    return `<section class="prompt-group" data-prompt-group="${id}" data-group-count="${count}" aria-label="Prompt group, ${count} generations">
+    // A reel holds images; a personal folder holds generations. The word is the one a person would
+    // use for what the section is counting.
+    const word = ordered ? "image" : "generation";
+    const plural = count === 1 ? word : `${word}s`;
+    return `<section class="prompt-group" data-prompt-group="${id}" data-group-count="${count}" aria-label="Prompt group, ${count} ${plural}">
       <header class="prompt-group-header">
-        <button type="button" class="prompt-group-collapse" data-group-toggle="${id}" aria-expanded="${!closed}" aria-controls="prompt-cards-${id}" aria-label="${closed ? "Expand" : "Collapse"} group of ${count} generations"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 5 7 7-7 7" /></svg></button>
+        <button type="button" class="prompt-group-collapse" data-group-toggle="${id}" aria-expanded="${!closed}" aria-controls="prompt-cards-${id}" aria-label="${closed ? "Expand" : "Collapse"} group of ${count} ${plural}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 5 7 7-7 7" /></svg></button>
         ${heading}
         <span class="prompt-group-rule" aria-hidden="true"></span>
-        <span class="prompt-group-count">${count} ${count === 1 ? "generation" : "generations"}${ordered || group.info ? "" : "+"}</span>
+        <span class="prompt-group-count">${count} ${plural}${ordered || group.info ? "" : "+"}</span>
         ${select}
       </header>
-      <div class="prompt-group-grid" id="prompt-cards-${id}" ${closed ? "hidden" : ""}>${group.items.map(cardMarkup).join("")}</div>
+      <div class="prompt-group-grid" id="prompt-cards-${id}" ${closed ? "hidden" : ""}>${group.items.map(cardMarkup).join("")}${gaps.length ? gaps.map(placeholderMarkup).join("") : ""}</div>
       ${more}
     </section>`;
   }).join("");
+}
+
+// A reel's wall, assembled slot by slot in the order the reel decides in.
+//
+// `reelSlots` is the reel's own matrix: one entry per prompt slot, in the settings' order, each
+// carrying the gaps that slot still owes. A slot that already has pictures keeps the section the
+// gallery built for it and gains its gaps after them; a slot with no pictures at all still gets a
+// section, because a brand-new reel is otherwise an empty page that explains nothing.
+//
+// The slot's title is how a section is matched to its gaps: the settings title a slot the same way
+// the gallery's lookup does, so "Prompt 3" here is the same "Prompt 3" there.
+function reelSections(groups, reelSlots) {
+  const byTitle = new Map();
+  for (const group of groups) {
+    const title = String(group.info?.slot_title || "").trim();
+    if (title && !byTitle.has(title)) byTitle.set(title, group);
+  }
+  const sections = [];
+  const used = new Set();
+  for (const slot of reelSlots) {
+    const group = byTitle.get(slot.title);
+    if (group) {
+      used.add(group);
+      sections.push({ group, gaps: slot.gaps });
+      continue;
+    }
+    if (!slot.gaps.length) continue;
+    // A slot the gallery holds no cards for: its section is built from its gaps alone, and carries
+    // the identity a real section would, so collapsing it behaves as it does everywhere else.
+    sections.push({
+      group: { id: `reel-slot-${slot.title}`, info: { slot_title: slot.title }, items: [] },
+      gaps: slot.gaps,
+    });
+  }
+  // A section whose slot the payload no longer names keeps its place after the ones it can match.
+  for (const group of groups) if (!used.has(group)) sections.push({ group, gaps: [] });
+  return sections;
 }
 
 export function promptChangesMarkup(change) {

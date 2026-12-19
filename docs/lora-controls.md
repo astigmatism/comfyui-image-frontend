@@ -16,7 +16,15 @@ gallery's own cards, read in the reel's fixed order — and selections that had 
 there on the way back. A LoRA without a thumbnail opens it from **Demo Reel** in its menu.
 Administrators configure shared prompt slots and idle generation recipes through
 the picker's **Demo Reel** subsection. Saved reel settings are independent of
-selection Apply/Cancel. A LoRA an administrator has taken out of the reel has no
+selection Apply/Cancel.
+
+A LoRA's own acts are also on that LoRA's Demo Reel control bar, because an administrator looking
+at a reel's wall is looking at that LoRA's work: **Edit details**, **Move to group**, and
+**Delete LoRA** are the card menu's operations over the same endpoints, with the same
+confirmations. Their labels carry no trailing ellipsis, unlike the card menu's: the bar's buttons
+fit their text, and two of the three open an in-panel confirmation rather than another window, so
+the desktop convention for "this opens elsewhere" was signalling more input than any of them
+takes. See [LoRA Demo Reels](demo-reel.md). A LoRA an administrator has taken out of the reel has no
 images and says so in place of waiting for them; it is otherwise an ordinary LoRA,
 selectable and drawable in every generation. See
 [LoRA Demo Reels](demo-reel.md).

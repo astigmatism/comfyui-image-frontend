@@ -128,9 +128,12 @@ def action(
     from the reel for everyone and asks for a replacement, which no personal endpoint can promise.
     ``delete`` and ``regenerate`` take a selection's worth of ids at once, so an administrator
     can clear a reel out in one act and let the idle worker fill every emptied slot again.
-    ``pause``/``resume`` and ``generate_now``/``back_to_auto`` are the appliance's two idle
-    switches: one stops or restarts the worker, and the other starts it immediately without the
-    quiet period or hands it back to the timer.
+
+    ``pause``/``resume`` govern the appliance's one idle worker, while ``generate_now``/
+    ``back_to_auto`` govern the request this reel made to be generated without the quiet period.
+    They are presented as three mutually exclusive positions — off, automatic, now — so the state
+    two appliance-wide switches used to be able to reach, in which the worker generated nothing
+    at all, is no longer expressible. All four are revision-checked like the settings.
     """
 
     lock_user_state(session)
@@ -146,21 +149,32 @@ def action(
                 "Demo Reel settings changed elsewhere. Refresh before trying again.",
                 status_code=409,
             )
+        # "Generate now" and "back to automatic" belong to the reel this route names: the first
+        # makes this collection the one generated first, the second takes the request back off it.
+        # The reel has to exist for either to mean anything, so a missing one is a 404 rather than
+        # an act on nothing.
         if payload.action == "pause":
             config.paused = True
         elif payload.action == "resume":
             config.paused = False
-        elif payload.action == "generate_now":
-            # "Show me progress" is one intent: a paused worker resumes and generates now in
-            # the same revision-checked act, and the strip and the settings switch show the
-            # new state rather than leaving two switches in contradiction.
-            config.paused = False
-            config.generate_now = True
-        else:
-            # Back to the automatic routine. This request's own activity has already retired
-            # any in-progress attempt and reset the quiet period, so a full five minutes are
-            # required again before the idle worker takes over on its own.
-            config.generate_now = False
+        elif payload.action in {"generate_now", "back_to_auto"}:
+            reel = session.scalar(
+                select(DemoReel).where(
+                    DemoReel.library_key == library_key, DemoReel.lora_identity == identity
+                )
+            )
+            if reel is None:
+                raise AppError("not_found", "Demo Reel was not found.", status_code=404)
+            if payload.action == "generate_now":
+                # "Show me progress" is one intent: this reel is generated now, and the appliance
+                # is not paused underneath the request.
+                config.paused = False
+                reel.on_demand = True
+            else:
+                # Back to the automatic routine, for this reel. This request's own activity has
+                # already retired any in-progress attempt and reset the quiet period, so a full
+                # five minutes are required again before the idle worker takes over on its own.
+                reel.on_demand = False
         config.revision += 1
         session.commit()
         return {"generation_ids": []}

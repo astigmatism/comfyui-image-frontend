@@ -7,7 +7,7 @@ test.afterEach(async ({ page }) => {
   const headers = { "X-CSRF-Token": session.csrf_token };
   if (originalSettings) {
     const current = await (await page.request.get("/api/admin/demo-reels")).json();
-    const data = Object.fromEntries(["paused", "generate_now", "rating_user_id", "thumbnail_checkpoint_id", "qualifying_checkpoint_ids", "slots", "recipes", "strengths"].map((key) => [key, originalSettings[key]]));
+    const data = Object.fromEntries(["paused", "rating_user_id", "thumbnail_checkpoint_id", "qualifying_checkpoint_ids", "slots", "recipes", "strengths"].map((key) => [key, originalSettings[key]]));
     await page.request.put("/api/admin/demo-reels", { headers, data: { ...data, revision: current.revision } });
   }
   originalSettings = null;
@@ -157,19 +157,21 @@ test("Demo Reel slots save independently, and caption browsing preserves the LoR
   await expect(bar.locator('[aria-current="location"]')).toHaveText("Alpha");
   // Nobody can put a card into someone else's collection, so the bar offers no way to try.
   await expect(bar.getByRole("button", { name: "New collection" })).toHaveCount(0);
-  const strip = page.locator("#demo-reel-status");
-  // The settings dialog above left the appliance paused, and that is one switch for every reel -
-  // which is what the strip says, and what its button offers to put right.
-  await expect(strip.locator(".demo-reel-status-summary")).toHaveText("paused · 0 of 0 images");
+  const controls = page.locator("#demo-reel-status");
+  const position = controls.locator('.demo-reel-segmented button[aria-checked="true"]');
+  // The settings dialog above left the appliance paused, and that is one position for every reel -
+  // which is what the bar says, and what its other positions offer to put right.
+  await expect(position).toHaveText("Off");
   await expect(page.getByRole("heading", { name: "No Demo Reel images yet." })).toBeVisible();
-  // The account that owns the appliance gets its switch, its retry, and the way to its settings;
-  // the revision the click quotes is the one this view read a moment ago.
-  await expect(strip.getByRole("button", { name: "Demo Reel settings" })).toBeVisible();
-  await strip.getByRole("button", { name: "Resume", exact: true }).click();
-  await expect(strip.locator(".demo-reel-status-summary")).toContainText("waiting");
-  await strip.getByRole("button", { name: "Pause", exact: true }).click();
-  await expect(strip.locator(".demo-reel-status-summary")).toContainText("paused");
-  await strip.getByRole("button", { name: "Resume", exact: true }).click();
+  // The account that owns the appliance gets its control and the way to its settings; the revision
+  // the click quotes is the one this view read a moment ago.
+  await expect(controls.getByRole("button", { name: "Demo Reel settings" })).toBeVisible();
+  await controls.locator('.demo-reel-segmented button[data-reel-position="automatic"]').click();
+  await expect(position).toHaveText("Automatic");
+  await controls.locator('.demo-reel-segmented button[data-reel-position="off"]').click();
+  await expect(position).toHaveText("Off");
+  await controls.locator('.demo-reel-segmented button[data-reel-position="automatic"]').click();
+  await expect(position).toHaveText("Automatic");
   // Home is the personal view the viewer walked in from, which for a reel is not a folder of the
   // appliance's, and looking at a reel never makes it one of the viewer's own.
   await bar.getByRole("link", { name: "Home" }).click();
@@ -245,7 +247,9 @@ async function reelApi(page, options = {}) {
         { slot_id: "s2", checkpoint_id: "realvis", checkpoint_label: "Realvis", state: "ready", error: null, generation_id: "reel-1" },
         { slot_id: "s2", checkpoint_id: "flux", checkpoint_label: "Flux Dev", state: "blocked", error: "The workflow has no checkpoint input", generation_id: null },
       ],
-      status: "generating", completed: 2, expected: 3, paused: false, revision: 3, demo_reel_enabled: true,
+      library_key: "krea2", lora_identity: reelIdentity, label: "Alpha", subject: "alpha",
+      collection_id: reelCollection,
+      status: "generating", completed: 2, expected: 3, paused: false, on_demand: false, revision: 3, demo_reel_enabled: true,
       can_manage: true, rating_username: "admin", message: null,
     },
     images: [generation("reel-0", "Flux Dev"), generation("reel-1", "Realvis")],
@@ -412,7 +416,11 @@ test("a Demo Reel is browsed in the main gallery, and a shared image offers only
   const sections = page.locator("#gallery .prompt-group");
   await expect(sections).toHaveCount(2);
   await expect(sections.locator(".demo-reel-index-group-name")).toHaveText(["Portrait", "Prompt 2"]);
-  await expect(sections.locator(".prompt-group-count")).toHaveText(["1 generation", "1 generation"]);
+  // A reel holds images, not generations: the word is the one a person would use for what the
+  // section is counting. The second slot's count includes the picture it still owes, because the
+  // slot is two images and one of them is standing there empty — the count says what the slot is,
+  // and the empty frame says which one has not arrived.
+  await expect(sections.locator(".prompt-group-count")).toHaveText(["1 image", "2 images"]);
   const cardOrder = await page
     .locator('#gallery [data-gallery-card="generation"]')
     .evaluateAll((nodes) => nodes.map((node) => node.dataset.generationId));
@@ -426,15 +434,18 @@ test("a Demo Reel is browsed in the main gallery, and a shared image offers only
   await revealCard(page, first);
   await expect(first.locator(".card-actions.demo-reel-card-actions > *")).toHaveCount(8);
   await expect(first.getByRole("button", { name: "Regenerate this image" })).toBeVisible();
-  // Above them, what the appliance is doing and what it still owes, slot by slot.
+  // Above them, the collection's name and a bare count. What it still owes is not narrated here:
+  // the wall below draws the gap itself, in the position the image will take.
   const strip = page.locator("#demo-reel-status");
-  await expect(strip.locator(".demo-reel-status-summary")).toHaveText("generating · 2 of 3 images");
-  // A slot with no title of its own is still the second prompt; an entry that stopped carries its
-  // reason where the whole of it can be read.
-  await expect(strip.locator(".demo-reel-status-entries li")).toHaveText([
-    "Prompt 2 · Flux Dev — blocked",
-  ]);
-  await expect(strip.locator(".demo-reel-status-entries li")).toHaveAttribute("title", "The workflow has no checkpoint input");
+  await expect(strip.locator(".demo-reel-bar-name")).toHaveText("Alpha");
+  await expect(strip.locator(".demo-reel-bar-count")).toHaveText("2 of 3");
+  await expect(strip.locator(".demo-reel-status-entries")).toHaveCount(0);
+  // A slot with no title of its own is still the second prompt, and the checkpoint that stopped
+  // carries the reason on the frame standing in its place.
+  const gap = page.locator('#gallery [data-gallery-card="reel-placeholder"]');
+  await expect(gap).toHaveCount(1);
+  await expect(gap).toHaveAttribute("aria-label", "Flux Dev: The appliance could not make this image yet.");
+  await expect(gap.locator(".checkpoint-name")).toHaveText("Flux Dev");
   // The picture of the whole view, taken from the top of it: the narration above the grid and the
   // runs it is narrating about, the way they meet the account that opens the reel.
   await page.locator("#gallery-viewport").evaluate((node) => { node.scrollTop = 0; });
@@ -516,21 +527,28 @@ test("a Demo Reel is browsed in the main gallery, and a shared image offers only
   expect(stripBox.width).toBeLessThanOrEqual(viewport.width + 1);
   await page.screenshot({ path: testInfo.outputPath("demo-reel-gallery-mobile.png"), animations: "disabled" });
   await page.setViewportSize({ width: 1440, height: 1000 });
-  // The appliance owner gets its switch and its retry, quoted by the revision this view read.
-  await expect(strip.getByRole("button", { name: "Pause", exact: true })).toBeVisible();
-  // The three acts sit in one row, and the whole narration stays a caption rather than a panel -
-  // it is a line about the images, and the images are the reason the page is open.
-  const pauseBox = await strip.getByRole("button", { name: "Pause", exact: true }).boundingBox();
+  // The appliance owner gets its control, quoted by the revision this view read.
+  const off = strip.locator('.demo-reel-segmented button[data-reel-position="off"]');
+  await expect(off).toBeVisible();
+  // Everything the bar carries sits in one row, and the whole bar stays a caption rather than a
+  // panel - it is a line about the images, and the images are the reason the page is open.
+  const offBox = await off.boundingBox();
   const settingsBox = await strip.getByRole("button", { name: "Demo Reel settings", exact: true }).boundingBox();
-  expect(settingsBox.y).toBe(pauseBox.y);
-  expect(settingsBox.x).toBeGreaterThan(pauseBox.x);
+  // The same row, not the same pixel: the generation control is a segmented control with its own
+  // padding, so its buttons sit a pixel or two off a plain button's baseline. What matters is that
+  // nothing wrapped onto a second line.
+  expect(Math.abs(settingsBox.y - offBox.y)).toBeLessThanOrEqual(3);
+  expect(settingsBox.x).toBeGreaterThan(offBox.x);
   const adminStripBox = await strip.boundingBox();
   const screenHeight = page.viewportSize().height;
   expect(adminStripBox.height).toBeLessThan(screenHeight * 0.25);
-  await strip.getByRole("button", { name: "Pause", exact: true }).click();
+  await off.click();
   expect(fixture.hits.actions.at(-1)).toEqual({ action: "pause", generation_ids: [], revision: 3 });
-  await strip.getByRole("button", { name: "Retry", exact: true }).click();
-  expect(fixture.hits.actions.at(-1)).toEqual({ action: "retry", generation_ids: [], revision: 3 });
+  // The LoRA's own acts are on the bar, worded without an ellipsis: these buttons fit their text,
+  // and two of the three open an in-panel confirmation rather than another window.
+  await expect(strip.getByRole("button", { name: "Edit details", exact: true })).toBeVisible();
+  await expect(strip.getByRole("button", { name: "Move to group", exact: true })).toBeVisible();
+  await expect(strip.getByRole("button", { name: "Delete LoRA", exact: true })).toBeVisible();
   // Retiring an image every account is looking at is asked for twice, because it takes the
   // picture away from everyone rather than from this viewer's history.
   await revealCard(page, cardOf(page, "reel-0"));
@@ -544,8 +562,9 @@ test("a Demo Reel is browsed in the main gallery, and a shared image offers only
   fixture.status = { ...fixture.status, status: "waiting", can_manage: false };
   await page.reload();
   await expect(cardOf(page, "reel-0")).toBeVisible();
-  await expect(strip.getByRole("button", { name: /Pause|Resume|Retry/ })).toHaveCount(0);
-  await expect(strip.locator(".demo-reel-status-note")).toHaveText("These images are made by the appliance while the machine is idle.");
+  await expect(strip.locator(".demo-reel-segmented")).toHaveCount(0);
+  await expect(strip.getByRole("button", { name: /Edit details|Move to group|Delete LoRA/ })).toHaveCount(0);
+  await expect(strip.locator(".demo-reel-bar-note")).toHaveText("These images are made by the appliance while the machine is idle.");
   await revealCard(page, cardOf(page, "reel-0"));
   await expect(cardOf(page, "reel-0").locator(".demo-reel-card-actions > *")).toHaveCount(6);
   await expect(cardOf(page, "reel-0").getByRole("button", { name: "Delete generation" })).toHaveCount(0);
@@ -587,11 +606,10 @@ test("a Demo Reel is browsed in the main gallery, and a shared image offers only
   expect(errors).toEqual([]);
 });
 
-// The strip answers "why am I waiting" two ways: with a number while the automatic quiet period
-// runs, and with a switch that skips it. "Generate now" starts the worker at once, and the
-// appliance goes back onto its timer when the user does real work or chooses "Back to automatic"
-// right here - the two directions of the one override, quoted by the revision this view read.
-test("the strip counts the quiet period down and offers Generate now in its place", async ({ page }) => {
+// The bar does not answer "why am I waiting" out loud any more: the wall below draws the gaps, and
+// the count says how far the collection got. What it offers instead is one control with three
+// positions, and the quiet period is a number in the count's own tooltip rather than a sentence.
+test("the bar counts the collection and offers the three generation positions", async ({ page }) => {
   test.setTimeout(90_000);
   const errors = [];
   page.on("pageerror", (error) => errors.push(error.message));
@@ -606,41 +624,42 @@ test("the strip counts the quiet period down and offers Generate now in its plac
       { slot_id: "s1", checkpoint_id: "realvis", checkpoint_label: "Realvis", state: "missing", error: null, generation_id: null },
       { slot_id: "s2", checkpoint_id: "flux", checkpoint_label: "Flux Dev", state: "blocked", error: "The workflow has no checkpoint input", generation_id: null },
     ],
-    generate_now: false,
+    on_demand: false,
     idle_seconds: 300,
     idle_remaining_seconds: 272,
   };
   await page.goto("/");
   await expect(page.locator("#gallery")).toBeVisible();
   await page.evaluate((id) => { window.location.hash = `#/c/${id}`; }, reelCollection);
-  const strip = page.locator("#demo-reel-status");
-  // While the automatic wait runs, the strip says so out loud: the wait has a number on it,
-  // beside the word for it and the count of what the reel still owes.
-  await expect(strip.locator(".demo-reel-status-summary")).toContainText("waiting · 0 of 3 images");
-  const countdown = strip.locator("[data-reel-countdown]");
-  await expect(countdown).toHaveText(/starts in 4:3\d/, { timeout: 15_000 });
-  // The countdown is a live tick between polls, not a still number.
-  const before = await countdown.textContent();
+  const bar = page.locator("#demo-reel-status");
+  // The count is the whole of the statistic: how far the collection got, and nothing else.
+  await expect(bar.locator(".demo-reel-bar-count")).toHaveText("0 of 3");
+  // The wall says what is missing, in the positions the missing pictures will take.
+  await expect(page.locator('#gallery [data-gallery-card="reel-placeholder"]')).toHaveCount(3);
+  // While the automatic wait runs the countdown is in the count's tooltip, and it ticks between
+  // polls rather than sitting still.
+  const countdown = bar.locator("[data-reel-countdown]");
+  await expect(countdown).toHaveAttribute("title", /the appliance starts in 4:3\d/, { timeout: 15_000 });
+  const before = await countdown.getAttribute("title");
   await page.waitForTimeout(2_200);
-  expect(await countdown.textContent()).not.toEqual(before);
-  // The administrator's switch leads the row: it starts the worker without the wait.
-  const generate = strip.getByRole("button", { name: "Generate now", exact: true });
-  await expect(generate).toBeVisible();
-  await generate.click();
+  expect(await countdown.getAttribute("title")).not.toEqual(before);
+  // "Now" is the position that starts the worker without the wait, for this collection.
+  const now = bar.locator('.demo-reel-segmented button[data-reel-position="now"]');
+  await expect(now).toBeVisible();
+  await now.click();
   await expect.poll(() => fixture.hits.actions.at(-1)).toEqual({
     action: "generate_now",
     generation_ids: [],
     revision: 3,
   });
-  fixture.status = { ...fixture.status, generate_now: true };
+  fixture.status = { ...fixture.status, on_demand: true };
   await page.reload();
   await page.evaluate((id) => { window.location.hash = `#/c/${id}`; }, reelCollection);
-  const automatic = strip.getByRole("button", { name: "Back to automatic", exact: true });
-  await expect(automatic).toBeVisible({ timeout: 15_000 });
-  // While "generate now" is set there is nothing to count down - the wait was skipped - and the
-  // switch offers the way back to the timer instead.
-  await expect(strip.locator("[data-reel-countdown]")).toHaveCount(0);
-  await automatic.click();
+  const position = bar.locator('.demo-reel-segmented button[aria-checked="true"]');
+  await expect(position).toHaveText("Now", { timeout: 15_000 });
+  // While the request stands there is nothing to count down - the wait was skipped.
+  await expect(bar.locator("[data-reel-countdown]")).toHaveCount(0);
+  await bar.locator('.demo-reel-segmented button[data-reel-position="automatic"]').click();
   await expect.poll(() => fixture.hits.actions.at(-1)).toEqual({
     action: "back_to_auto",
     generation_ids: [],
@@ -775,7 +794,7 @@ test("the settings choose which graded checkpoints are developed, and the list s
   })).ok()).toBe(true);
   const send = async (changes) => {
     const current = await (await page.request.get("/api/admin/demo-reels")).json();
-    const data = Object.fromEntries(["paused", "generate_now", "rating_user_id", "thumbnail_checkpoint_id", "qualifying_checkpoint_ids", "slots", "recipes", "strengths"].map((key) => [key, current[key]]));
+    const data = Object.fromEntries(["paused", "rating_user_id", "thumbnail_checkpoint_id", "qualifying_checkpoint_ids", "slots", "recipes", "strengths"].map((key) => [key, current[key]]));
     const answer = await page.request.put("/api/admin/demo-reels", {
       headers: { "X-CSRF-Token": session.csrf_token },
       data: { ...data, revision: current.revision, ...changes },

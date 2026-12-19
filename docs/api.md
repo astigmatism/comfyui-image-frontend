@@ -1195,12 +1195,14 @@ only the reel can perform.
 
 | Method | Route | Purpose |
 |---|---|---|
-| `GET`, `PUT` | `/api/admin/demo-reels` | Administrator configuration: slots, recipes, the grading account, the checkpoints the reel develops (`qualifying_checkpoint_ids`; `null` is automatic, which is every checkpoint the grading account ranks A or B), the library-wide checkpoint that supplies LoRA pictures (`thumbnail_checkpoint_id`), and the two appliance switches `paused` and `generate_now`. GET offers the graded checkpoints as `thumbnail_checkpoint_choices` in the grading account's order, each with the family publishing it, its tier, its image count, whether it is being developed, and why a developed one may still produce nothing. PUT replaces the whole document, refuses a checkpoint outside the grades with `demo_reel_checkpoints_invalid`, and requires CSRF and `revision` |
+| `GET`, `PUT` | `/api/admin/demo-reels` | Administrator configuration: slots, recipes, the grading account, the checkpoints the reel develops (`qualifying_checkpoint_ids`; `null` is automatic, which is every checkpoint the grading account ranks A or B), the library-wide checkpoint that supplies LoRA pictures (`thumbnail_checkpoint_id`), and the appliance's one switch `paused`. "Generate now" is not here: it is a request about one
+collection rather than a fact the appliance shares, and it travels the reel's own actions route.
+GET offers the graded checkpoints as `thumbnail_checkpoint_choices` in the grading account's order, each with the family publishing it, its tier, its image count, whether it is being developed, and why a developed one may still produce nothing. PUT replaces the whole document, refuses a checkpoint outside the grades with `demo_reel_checkpoints_invalid`, and requires CSRF and `revision` |
 | `PUT` | `/api/admin/lora-library/{library}/demo-reel/{identity}` | Administrator takes one LoRA out of the reel, deleting what it produced, or returns it; requires CSRF |
-| `POST` | `/api/activity` | Authenticated CSRF-protected user interaction signal; returns 204. It restarts the quiet period and preempts an idle attempt like any other input — unless `generate_now` is set, in which case it only refreshes the durable timer, because the appliance was told to keep making images while the user is around |
+| `POST` | `/api/activity` | Authenticated CSRF-protected user interaction signal; returns 204. It restarts the quiet period and preempts an idle attempt like any other input — unless a collection has asked to be generated now, in which case it only refreshes the durable timer, because the appliance was told to keep making images while the user is around. A report of genuine input never ends the request; real work does, on every reel that made it |
 | `GET` | `/api/demo-reels` | Every LoRA currently developing a reel: its names, its shared picture, `image_count`, `can_manage`, the `collection_id` its images are read through, and the LoRA dialog's grouping — `group_id`, `group_name`, and `group_order`, the position the group holds in the dialog's order — so the index can open in the dialog's order instead of alphabetically |
-| `GET` | `/api/demo-reels/{library}/{identity}/status` | What the reel is producing: the slot-by-checkpoint entries with each one's state, error, and image, the same `slots` the settings hold, progress counts, a one-word status, whether `generate_now` is set, `idle_seconds`, `idle_remaining_seconds` (the seconds left in the automatic quiet period, or `null` when that wait is not what stands in the way — generating now, paused, off, no rating account, or nothing configured), and the `revision` the switches require |
-| `POST` | `/api/demo-reels/{library}/{identity}/actions` | Administrator's acts on the reel itself — `delete`/`regenerate` one image or a whole selection's worth (up to 1000 ids per request; an entry still running is retired like any other), `retry` failed entries, `pause`/`resume` and `generate_now`/`back_to_auto`, each with `revision`; a non-administrator gets 403 |
+| `GET` | `/api/demo-reels/{library}/{identity}/status` | What the reel is producing: the slot-by-checkpoint entries with each one's state, error, and image, the same `slots` the settings hold, progress counts, a one-word status, whether this reel has asked to be generated now (`on_demand`), `idle_seconds`, `idle_remaining_seconds` (the seconds left in the automatic quiet period, or `null` when that wait is not what stands in the way — this reel is being generated on demand, paused, off, no rating account, or nothing configured), and the `revision` the acts require |
+| `POST` | `/api/demo-reels/{library}/{identity}/actions` | Administrator's acts on the reel itself — `delete`/`regenerate` one image or a whole selection's worth (up to 1000 ids per request; an entry still running is retired like any other), `retry` the entries that stopped before finishing, and `pause`/`resume` and `generate_now`/`back_to_auto`, each with `revision`; a non-administrator gets 403. `pause`/`resume` govern the appliance's one idle worker, while `generate_now`/`back_to_auto` govern the request the reel this route names made to be generated without the quiet period: `generate_now` un-pauses the worker and makes this collection's missing pictures the ones generated first, and `back_to_auto` takes the request back off it. Together the four present three mutually exclusive positions — off, automatic, now — so the state two independent appliance-wide switches could reach, in which the worker generated nothing at all, is no longer expressible. A missing reel is 404 for the two that name one |
 | `POST` | `/api/demo-reels/{library}/{identity}/prompt-rerun/preview` | Preview retained prompts before a personal re-run |
 
 Reading a reel is the gallery: `GET /api/generations?collection_id=…` — which pages the reel's
@@ -1221,21 +1223,22 @@ replacement.
 
 Configuration contains ordered `slots` (`id`, optional `title`, `prompt`, optional
 per-family `resolutions`), family-keyed `recipes` (`source_key`, `parameters`,
-`strength`), per-family/per-LoRA `strengths`, `rating_user_id`, `paused`, and
-`generate_now`. Replies include the configuration revision, workflow choices, and progress
-counts. Concurrent configuration edits return 409 and require explicit reload/review.
+`strength`), per-family/per-LoRA `strengths`, `rating_user_id`, and `paused`. Replies include
+the configuration revision, workflow choices, and progress counts. Concurrent configuration edits
+return 409 and require explicit reload/review.
 
 Actions on the reel itself take `action`, explicit `generation_ids`, and the `revision` a status
 read returned, and only an administrator may call them: `delete` and `regenerate` retire the
 named images — a selection's worth at once, up to 1000 ids per request, and an entry still
 running is cancelled like any other — and leave each entry asking the idle loop for another,
-`retry` offers the blocked and failed
-entries to the next idle period, and `pause`/`resume` — one switch for every reel, because it is the
-idle worker that stops rather than one LoRA — refuse a stale `revision` with 409. `generate_now`
-and `back_to_auto` are the same kind of appliance-wide pair over the quiet period: `generate_now`
-starts the idle worker immediately — resuming a paused one in the same act, because "show me
-progress" is one intent — and `back_to_auto` hands it back to the timer, retiring any in-progress
-attempt and requiring a full quiet period again; both refuse a stale `revision` with 409. A reel's collection
+`retry` offers the entries that stopped before finishing to the next idle period, and
+`pause`/`resume` — one switch for every reel, because it is the idle worker that stops rather than
+one LoRA — refuse a stale `revision` with 409. `generate_now` and `back_to_auto` are a pair over
+the quiet period, and they belong to the reel this route names rather than to the appliance:
+`generate_now` makes this collection's missing pictures the ones generated first and un-pauses the
+worker in the same act, because "show me progress" is one intent, and `back_to_auto` takes the
+request back off the collection, retiring any in-progress attempt and requiring a full quiet period
+again; both refuse a stale `revision` with 409, and a reel that does not exist is 404. A reel's collection
 is not somewhere a viewer can put things: a gallery transfer refuses it as a destination, which is
 why browsing a reel offers **Copy…** instead of **Move / Copy…**.
 

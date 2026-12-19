@@ -36,11 +36,9 @@ class DemoReelRecipe(APIModel):
 
 class DemoReelUpdate(APIModel):
     revision: int = Field(ge=0)
+    # The appliance's one idle worker, stopped or restarted. "Generate now" is not here: it belongs
+    # to a collection rather than to the shared document, and travels the reel's own actions route.
     paused: bool = False
-    # The administrator's "generate now" switch, saved with the rest of the settings the same way
-    # the pause switch is. Saving is a work act: it clears an in-progress generate-now the way any
-    # other work does, and this document is what puts it back.
-    generate_now: bool = False
     rating_user_id: UUID | None = None
     thumbnail_checkpoint_id: str | None = Field(default=None, max_length=68)
     # None is "automatic": develop every checkpoint the rating account ranks A or B. A list, even
@@ -81,10 +79,13 @@ class DemoReelAction(APIModel):
     other people's images, and they read and write the account's own rows. These change what the
     reel is developing, so only an administrator performs them, and only here.
 
-    ``pause``/``resume`` and ``generate_now``/``back_to_auto`` are two appliance-wide switches:
-    one stops or restarts the idle worker, and the other starts it immediately without the quiet
-    period or hands it back to the timer. ``generate_now`` resumes a paused worker as one act,
-    because "show me progress" is one intent. All four are revision-checked like the settings.
+    ``pause``/``resume`` stop or restart the appliance's one idle worker. ``generate_now``/
+    ``back_to_auto`` govern the request the reel this route names made to be generated without the
+    quiet period, and ``generate_now`` un-pauses the worker as one act, because "show me progress"
+    is one intent. Together the four present three mutually exclusive positions — off, automatic,
+    now — so the state two independent appliance-wide switches could reach, in which the worker
+    generated nothing at all, is no longer expressible. All four are revision-checked like the
+    settings.
     """
 
     action: Literal[

@@ -53,34 +53,10 @@ export function reelForCollection(reels, collectionId) {
   return reels.find((entry) => entry.collection_id === collectionId) || null;
 }
 
-// The words the appliance uses for what a reel is doing. The strip says the word rather than
-// paraphrasing it, because the same word names the state in the settings and in the entries below.
+// The words the appliance uses for what a reel is doing. The control bar no longer narrates them —
+// the wall's empty frames say what is missing — but the countdown below still keys off the word,
+// because only the automatic wait has a countdown to show.
 const statusWords = new Set(["off", "paused", "generating", "blocked", "failed", "complete", "waiting"]);
-
-// The rows answer "what is it working on, and what is it waiting for", so they keep the worker's
-// own order. Five of them is what fits above the grid before the strip buries the images it is a
-// caption for; what is left over is counted, because the size of the queue is the useful part.
-const pendingRowLimit = 5;
-
-export function demoReelStatusLines(status, limit = pendingRowLimit) {
-  const word = statusWords.has(status?.status) ? status.status : "waiting";
-  const pendingAll = (status?.entries || []).filter((entry) => entry.state !== "ready");
-  const slots = new Map((status?.slots || []).map((slot, index) => [slot.id, slotLabel(slot, index)]));
-  const pending = pendingAll.slice(0, Math.max(0, limit)).map((entry) => ({
-    id: `${entry.slot_id}/${entry.checkpoint_id}`,
-    // An entry whose slot is no longer in the payload names what happened to it rather than a
-    // number the viewer cannot look up.
-    text: `${slots.get(entry.slot_id) || "Removed prompt"} · ${entry.checkpoint_label || "checkpoint"} — ${entry.state}`,
-    // Only an entry that stopped has a reason worth opening, and it is long enough for a tooltip.
-    title: entry.state === "blocked" || entry.state === "failed" ? String(entry.error || entry.state) : "",
-  }));
-  return {
-    word,
-    summary: `${word} · ${Number(status?.completed) || 0} of ${Number(status?.expected) || 0} images`,
-    pending,
-    omitted: pendingAll.length - pending.length,
-  };
-}
 
 // The quiet period as a person reads it: minutes and seconds, never a decimal of a second.
 export function formatIdleCountdown(seconds) {
@@ -94,40 +70,103 @@ export function formatIdleCountdown(seconds) {
 // whether the wait is what stands in the way; this only says it out loud while it does.
 export function demoReelIdleCountdown(status) {
   const word = statusWords.has(status?.status) ? status.status : "waiting";
-  if (word !== "waiting" || status.generate_now || status.paused) return null;
+  if (word !== "waiting" || status.on_demand || status.paused) return null;
   const remaining = Number(status?.idle_remaining_seconds);
   if (!Number.isFinite(remaining) || remaining <= 0) return null;
   return formatIdleCountdown(remaining);
 }
 
-// The strip is the reel's one line of narration above its images: what the appliance is doing, how
-// far it got, when the automatic wait will end, and for the account that owns the appliance the
-// switches that act on all of it.
-export function demoReelStatusStripMarkup(status, { error = null } = {}) {
+// The reel's control bar: what the collection is, how far it got, and the acts an administrator
+// can take on it.
+//
+// This replaced a status strip that narrated the reel — a status word, a count, and a row for
+// every picture it still owed. The narration is gone because the wall underneath now says the same
+// thing better: a checkpoint with no image is drawn as an empty frame standing in the position its
+// image will take, which shows a person what is missing and where, without transcribing it into a
+// list they have to read. What is left here is controls, a count, and the reel's name.
+//
+// The three generation positions are mutually exclusive on purpose. Two independent appliance-wide
+// switches could reach a state in which the worker generated nothing at all — paused, and asked to
+// generate now — and the appliance had to un-pause inside the same act to avoid the contradiction.
+// One control with three positions cannot express it.
+export function demoReelControlBarMarkup(status, { reel = null, error = null } = {}) {
   // A view that never got a payload says it failed rather than showing nothing above the grid;
   // one that read a payload once keeps showing it while the next poll is on its way.
   if (!status) {
     return error ? `<p class="demo-reel-status-message" role="status">${escape(error)}</p>` : "";
   }
-  const { summary, pending, omitted } = demoReelStatusLines(status);
+  const completed = Number(status.completed) || 0;
+  const expected = Number(status.expected) || 0;
+  const position = status.paused ? "off" : status.on_demand ? "now" : "automatic";
+  // The count belongs beside the name it describes, not beside the controls that act on the reel.
+  // The quiet period is a title rather than a sentence: "starts in 4:32" is an answer to a question
+  // nobody asked out loud, and the wall's empty frames are the answer to the one that was.
   const countdown = demoReelIdleCountdown(status);
-  const button = (action, label, title) => `<button type="button" class="button low demo-reel-status-action" data-action="${escape(action)}" title="${escape(title)}">${escape(label)}</button>`;
-  // Pause and resume are one switch, and "generate now" and "back to automatic" are another, so
-  // each pair offers the position it is not in, and each carries the settings' revision with the
-  // click through the state that read this payload. The generate-now switch leads the row: it is
-  // the answer to "why am I waiting", and the timer countdown beside the summary is the honest
-  // version of the same answer when nobody has pressed it.
-  const controls = status.can_manage
-    ? `<span class="demo-reel-status-actions">${button(status.generate_now ? "demo-reel-back-to-auto" : "demo-reel-generate-now", status.generate_now ? "Back to automatic" : "Generate now", status.generate_now ? "Stop generating now and return to the five-minute idle timer" : "Start making Demo Reel images immediately instead of waiting for the quiet period")}${button(status.paused ? "demo-reel-resume" : "demo-reel-pause", status.paused ? "Resume" : "Pause", status.paused ? "Let the idle worker make Demo Reel images again" : "Stop making new Demo Reel images")}${button("demo-reel-retry", "Retry", "Try the blocked and failed images again during the next idle period")}${button("demo-reel-settings", "Demo Reel settings", "Open the settings that every Demo Reel shares")}</span>`
-    : '<p class="demo-reel-status-note">These images are made by the appliance while the machine is idle.</p>';
-  const rows = [
-    ...pending.map((row) => `<li${row.title ? ` title="${escape(row.title)}"` : ""}>${escape(row.text)}</li>`),
-    omitted > 0 ? `<li class="demo-reel-status-ellipsis">… and ${omitted} more ${omitted === 1 ? "image" : "images"}</li>` : "",
-  ].join("");
-  // The countdown is its own element so the strip's one-second tick can move it between polls
-  // without redrawing the summary or the queue beneath it; the next poll replaces it with the
-  // server's fresher answer, or with nothing once the wait is over.
-  return `<p class="demo-reel-status-summary" role="status">${escape(summary)}${countdown ? ` <span class="demo-reel-status-countdown" data-reel-countdown>starts in ${escape(countdown)}</span>` : ""}</p>${status.message ? `<p class="demo-reel-status-message" role="status">${escape(status.message)}</p>` : ""}${rows ? `<ul class="demo-reel-status-entries">${rows}</ul>` : ""}${controls}`;
+  const count = expected
+    ? `<span class="demo-reel-bar-count"${countdown ? ` data-reel-countdown data-reel-countdown-seconds="${Number(status.idle_remaining_seconds) || 0}"` : ""} title="${escape(countdown ? `${completed} of ${expected} images made · the appliance starts in ${countdown}` : `${completed} of ${expected} images made`)}">${completed} of ${expected}</span>`
+    : "";
+  // The reel's name travels in both the index entry and the status payload, and a view can be
+  // holding one without the other. Whichever arrived names the collection.
+  const label = String(status.label || reel?.label || "");
+  const identity = `<div class="demo-reel-bar-identity"><strong class="demo-reel-bar-name" title="${escape(label)}">${escape(label)}</strong>${
+    reel?.group_name
+      ? `<span class="demo-reel-bar-group" title="The LoRA group this reel is filed under in the LoRA library">${escape(reel.group_name)}</span>`
+      : ""
+  }${count}</div>`;
+  if (!status.can_manage) {
+    return `<div class="demo-reel-bar">${identity}<span class="demo-reel-bar-note">These images are made by the appliance while the machine is idle.</span></div>`;
+  }
+  const positionButton = (value, label, title) =>
+    `<button type="button" role="radio" aria-checked="${position === value}" data-action="demo-reel-position" data-reel-position="${value}" title="${escape(title)}">${escape(label)}</button>`;
+  const actions = `<div class="demo-reel-bar-actions">
+    <div class="demo-reel-segmented" role="radiogroup" aria-label="Demo Reel generation">
+      ${positionButton("off", "Off", "Make no Demo Reel images at all, for every reel")}
+      ${positionButton("automatic", "Automatic", "Wait for five quiet minutes across all accounts, then make them")}
+      ${positionButton("now", "Now", "Make this collection's missing images now, without the wait")}
+    </div>
+    <span class="demo-reel-bar-rule" aria-hidden="true"></span>
+    <button type="button" class="button low" data-action="demo-reel-edit-lora" title="Change the display title and trigger word">Edit details</button>
+    <button type="button" class="button low" data-action="demo-reel-move-group" title="Choose the group this LoRA sits in">Move to group</button>
+    <button type="button" class="button low demo-reel-bar-destructive" data-action="demo-reel-delete-lora" title="Remove this LoRA from the library">Delete LoRA</button>
+    <span class="demo-reel-bar-rule" aria-hidden="true"></span>
+    <button type="button" class="button low" data-action="demo-reel-settings" title="Open the settings that every Demo Reel shares">Demo Reel settings</button>
+  </div>`;
+  // The bar is not where the reel's problems are narrated, but the server's own explanation of why
+  // nothing is happening is not narration: it is the one sentence that says what to do about it, and
+  // it travels with the state it explains.
+  const message = status.message
+    ? `<p class="demo-reel-status-message" role="status">${escape(status.message)}</p>`
+    : "";
+  return `<div class="demo-reel-bar">${identity}${actions}</div>${message}`;
+}
+
+// The reel's own gaps, in the order its wall is read: one entry per checkpoint that has no image
+// yet, grouped by the prompt slot that will make it and named by the checkpoint that will.
+//
+// An entry with no `generation_id` genuinely has no picture. That is a different fact from "not on
+// the page I have loaded", which the gallery's paging sentinel answers, so a gap is bounded by the
+// reel's own matrix and paging can never draw the same one twice.
+export function demoReelGaps(status) {
+  // One entry per prompt slot, in the settings' order, whether or not the slot has any picture yet:
+  // a slot that is entirely missing is the case the wall most needs to speak for.
+  const slots = (status?.slots || []).map((slot, index) => ({
+    title: slotLabel(slot, index),
+    gaps: [],
+  }));
+  const byId = new Map((status?.slots || []).map((slot, index) => [slot.id, slots[index]]));
+  for (const entry of status?.entries || []) {
+    if (entry.generation_id) continue;
+    // An entry whose slot is no longer in the payload names nothing the settings can find, and a
+    // gap nobody can head a section with is not one the wall can draw.
+    const slot = byId.get(entry.slot_id);
+    if (!slot) continue;
+    slot.gaps.push({
+      checkpointId: String(entry.checkpoint_id ?? ""),
+      checkpointLabel: String(entry.checkpoint_label || "checkpoint"),
+      blocked: entry.state === "blocked" || entry.state === "failed",
+    });
+  }
+  return slots;
 }
 
 // A reel with no images is either switched off or still waiting for an idle period, and that is
@@ -344,6 +383,22 @@ const thumbnailCheckpointFact = (config) => {
   return developedIds(config).has(choice.id) ? choice.label : `${choice.label}, which is not being developed`;
 };
 
+// A reel's stuck pictures, and the one act that unsticks them.
+//
+// "Retry" was a button on a reel's control bar that nobody could explain, because what it does is
+// not obvious from the word: an image that failed three times stops being attempted, and this puts
+// those attempts back in the queue. It belongs where the reel's configuration lives rather than
+// beside a switch, and it appears only when there is something to retry — a button that is always
+// there and usually does nothing is the button people stop reading.
+//
+// The count comes from the reel this dialog was opened for, not from the shared document, whose
+// progress counts every reel in the appliance and would therefore mislead.
+function retryMarkup(config) {
+  const stuck = Number(config.retries) || 0;
+  if (!stuck) return "";
+  return `<p class="demo-reel-retry"><span>${stuck} ${stuck === 1 ? "image" : "images"} stopped before finishing. They are not being attempted again on their own.</span><button type="button" class="button low" data-demo-action="retry-entries">Try them again</button></p>`;
+}
+
 function statusMarkup(config) {
   const states = config.progress?.states || {};
   const paused = config.saved_paused ?? config.paused;
@@ -543,15 +598,14 @@ function generationMarkup(config, details, users, context) {
   const checkpointOptions = `${unavailable || `<option value=""${saved ? "" : " selected"}>Automatic · highest-ranked checkpoint</option>`}${choices.map((choice) => `<option value="${escape(choice.id)}" ${choice.id === saved ? "selected" : ""}>${escape(choice.label)}</option>`).join("")}`;
   return `<details class="demo-reel-generation" data-demo-details="generation">
     <summary class="demo-reel-generation-summary"><span class="demo-reel-generation-title">Model families</span><span class="demo-reel-generation-state">${escape(familySummary(config, details))}</span></summary>
-    <p class="demo-reel-how"><strong>How this works.</strong> Prompt slots decide what is drawn. A model family decides how — the workflow, its settings, and how strongly each LoRA is applied. Images appear after everyone has been idle for ${idle} minutes — or immediately, with Generate now.</p>
+    <p class="demo-reel-how"><strong>How this works.</strong> Prompt slots decide what is drawn. A model family decides how — the workflow, its settings, and how strongly each LoRA is applied. Images appear after everyone has been idle for ${idle} minutes.</p>
     ${checkpointCardMarkup(config)}
     <div class="demo-reel-families">${(config.libraries || []).map((library) => familyMarkup(library, config, details, context)).join("") || '<p class="demo-reel-empty">No published LoRA libraries are available.</p>'}</div>
     <div class="demo-reel-grading">
       <label class="field demo-reel-grading-user"><span>A/B ratings from</span><select id="demo-reel-rating-user" data-demo-rating-user>${users.map((user) => `<option value="${escape(user.id)}" ${user.id === config.rating_user_id ? "selected" : ""}>${escape(user.username)}</option>`).join("")}</select></label>
       <label class="field demo-reel-grading-checkpoint"><span>LoRA pictures from</span><select id="demo-reel-thumbnail-checkpoint" data-demo-thumbnail-checkpoint>${checkpointOptions}</select></label>
       <label class="switch demo-reel-pause"><input type="checkbox" id="demo-reel-paused" data-demo-paused ${config.paused ? "checked" : ""} /><span aria-hidden="true"></span><em>${config.paused ? "Paused" : "Active"}</em></label>
-      <label class="switch demo-reel-generate-now"><input type="checkbox" id="demo-reel-generate-now" data-demo-generate-now ${config.generate_now ? "checked" : ""} /><span aria-hidden="true"></span><em>Generate now</em></label>
-      <p class="demo-reel-help">Only this account's A/B grades decide which checkpoints qualify, and they set the order of the list above and of this picture choice. A checkpoint ticked there gets one image per prompt slot for every LoRA; one left out gets none, and its images go away. Naming one here only chooses which of those images the LoRA gallery shows, and changes nothing about what is generated. A favorited first-slot image always supplies that LoRA's picture instead, and a checkpoint with no image in the first slot yet falls back to the highest-ranked one until it has. Pausing stops new images until someone resumes it. Generate now starts making images immediately instead of waiting for the quiet period — including resuming a paused worker — and it ends when you do work in the application, such as submitting a generation, or when someone chooses Back to automatic on a reel's status strip.${excludedNote}</p>
+      <p class="demo-reel-help">Only this account's A/B grades decide which checkpoints qualify, and they set the order of the list above and of this picture choice. A checkpoint ticked there gets one image per prompt slot for every LoRA; one left out gets none, and its images go away. Naming one here only chooses which of those images the LoRA gallery shows, and changes nothing about what is generated. A favorited first-slot image always supplies that LoRA's picture instead, and a checkpoint with no image in the first slot yet falls back to the highest-ranked one until it has. Pausing stops new images for every reel until someone resumes it. Asking for images without waiting for the quiet period belongs to a collection rather than to this document: open a reel and choose <strong>Now</strong> on its control bar.${excludedNote}</p>
     </div>
   </details>`;
 }
@@ -565,6 +619,7 @@ export function demoReelSettingsMarkup(config, details = {}, context = {}, users
       <div class="demo-reel-header-side">${statusMarkup(config)}<button type="button" class="icon-button lm-close-button" data-demo-action="cancel-settings" aria-label="Close Demo Reel settings" title="Close Demo Reel settings">${icon("close")}</button></div>
     </header>
     <p class="demo-reel-notice form-error" role="alert" data-demo-settings-error${config.error ? "" : " hidden"}>${escape(config.error || "")}</p>
+    ${retryMarkup(config)}
     <div class="demo-reel-content">
       <section class="demo-reel-section">
         <header class="demo-reel-section-heading">
@@ -653,9 +708,26 @@ export function createDemoReelSettings({ root, api, isAdmin = () => false, user,
     settings.saved_paused = saved.paused;
     settings.rating_user_id ||= user()?.id;
     users = accounts;
+    settings.retries = 0;
     await Promise.all(Object.values(settings.recipes).map((recipe) => loadRecipe(recipe.source_key)));
     renderSettings();
+    // The repair line needs the reel's own entries, which the shared document does not carry. It is
+    // read after the first paint so a slow status read never holds the dialog open.
+    void loadRetries();
     if (!editor.open) editor.showModal();
+  }
+  // How many of this reel's pictures stopped before finishing. Read only when the dialog was
+  // opened for a reel, and never allowed to fail the dialog: a repair line that cannot be read is
+  // simply no repair line.
+  async function loadRetries() {
+    if (!context.libraryKey || !context.identity) return;
+    const opened = context;
+    try {
+      const status = await api(`/api/demo-reels/${encodeURIComponent(context.libraryKey)}/${encodeURIComponent(context.identity)}/status`);
+      if (context !== opened || !settings) return;
+      settings.retries = (status.entries || []).filter((entry) => entry.state === "failed" || entry.state === "blocked").length;
+      renderSettings();
+    } catch { /* Nothing to repair, or nothing to say about it. */ }
   }
   editor.addEventListener("click", async (event) => {
     const button = event.target.closest("[data-demo-action]");
@@ -663,6 +735,19 @@ export function createDemoReelSettings({ root, api, isAdmin = () => false, user,
     const kind = button.dataset.demoAction, id = button.dataset.demoId;
     try {
       if (kind === "cancel-settings") editor.close();
+      else if (kind === "retry-entries") {
+        // The act belongs to the reel, not to this document: it posts the reel's own retry and
+        // reports what happened, rather than being part of a Save that may never come.
+        button.disabled = true;
+        await api(
+          `/api/demo-reels/${encodeURIComponent(context.libraryKey)}/${encodeURIComponent(context.identity)}/actions`,
+          { method: "POST", body: JSON.stringify({ action: "retry", generation_ids: [], revision: settings.revision }) },
+        );
+        settings.retries = 0;
+        renderSettings();
+        notify("The stopped images are back in the queue. They will be attempted during the next idle period.", "success");
+        onSaved();
+      }
       else if (kind === "slot-add") {
         const slot = { id: crypto.randomUUID(), title: "", prompt: "", resolutions: {} };
         settings.slots.push(slot);
@@ -722,7 +807,6 @@ export function createDemoReelSettings({ root, api, isAdmin = () => false, user,
       settings.recipes[family].parameters[data.controlId] = input.type === "checkbox" ? input.checked : input.type === "number" ? Number(input.value) : input.value;
     } else if (data.demoStrength) settings.recipes[data.demoStrength].strength = Number(input.value);
     else if (input.matches("[data-demo-paused]")) settings.paused = input.checked;
-    else if (input.matches("[data-demo-generate-now]")) settings.generate_now = input.checked;
     else if (input.matches("[data-demo-rating-user]")) settings.rating_user_id = input.value;
     else if (input.matches("[data-demo-thumbnail-checkpoint]")) settings.thumbnail_checkpoint_id = input.value || null;
     else if (input.matches("[data-demo-lora-strength]")) {
@@ -770,13 +854,11 @@ export function createDemoReelSettings({ root, api, isAdmin = () => false, user,
     if (!developedIds(settings).size && !window.confirm("No checkpoints are selected. Saving removes every Demo Reel image for every account and generates nothing new until a checkpoint is selected. Save anyway?")) return;
     button.disabled = true;
     try {
-      const payload = Object.fromEntries(["revision", "paused", "generate_now", "rating_user_id", "thumbnail_checkpoint_id", "qualifying_checkpoint_ids", "slots", "recipes", "strengths"].map((key) => [key, settings[key]]));
+      const payload = Object.fromEntries(["revision", "paused", "rating_user_id", "thumbnail_checkpoint_id", "qualifying_checkpoint_ids", "slots", "recipes", "strengths"].map((key) => [key, settings[key]]));
       await api("/api/admin/demo-reels", { method: "PUT", body: JSON.stringify(payload) });
       editor.close();
       const quiet = Math.max(1, Math.round((settings.idle_seconds || 300) / 60));
-      notify(settings.generate_now
-        ? `Demo Reel settings saved. Generate now is on: images are being made immediately, and the reel returns to waiting for ${quiet} quiet minutes when you do work in the application.`
-        : `Demo Reel settings saved. Generation waits for ${quiet} quiet minutes.`, "success");
+      notify(`Demo Reel settings saved. Generation waits for ${quiet} quiet minutes.`, "success");
       // The strip above the reel quotes the settings' revision, so a save invalidates it.
       onSaved();
     } catch (error) { settings.error = error.message; renderSettings(); }

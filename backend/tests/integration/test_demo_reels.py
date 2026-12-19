@@ -31,7 +31,6 @@ from tests.publication_fixtures import moody_lora_library_files
 SETTINGS_FIELDS = [
     "revision",
     "paused",
-    "generate_now",
     "rating_user_id",
     "thumbnail_checkpoint_id",
     "qualifying_checkpoint_ids",
@@ -560,7 +559,7 @@ def test_generate_now_starts_immediately_and_work_returns_the_reel_to_its_timer(
     tick(client)
     assert not jobs(client)
     view = client.get(f"{path}/status").json()
-    assert not view["generate_now"]
+    assert not view["on_demand"]
     assert view["idle_remaining_seconds"] > 0
 
     # "Generate now" starts the worker without waiting the quiet period out.
@@ -573,8 +572,8 @@ def test_generate_now_starts_immediately_and_work_returns_the_reel_to_its_timer(
     tick(client)
     assert len(jobs(client)) == 1
     view = client.get(f"{path}/status").json()
-    assert view["generate_now"]
-    # While the override is set the countdown has nothing to count: the wait was skipped.
+    assert view["on_demand"]
+    # While the request stands the countdown has nothing to count: the wait was skipped.
     assert view["idle_remaining_seconds"] is None
 
     # Real work in the application -- even as small as creating a folder -- retires the
@@ -583,7 +582,7 @@ def test_generate_now_starts_immediately_and_work_returns_the_reel_to_its_timer(
         client.post("/api/collections", headers=headers, json={"name": "Work"}).status_code == 201
     )
     view = client.get(f"{path}/status").json()
-    assert not view["generate_now"]
+    assert not view["on_demand"]
     tick(client)
     # The retired attempt is cleaned up, and the timer runs again: nothing new until a full
     # quiet period has passed since the work.
@@ -624,7 +623,7 @@ def test_reported_input_does_not_interrupt_generating_now(reel_client):
     assert client.post("/api/activity", headers=headers).status_code == 204
     assert stamp() > before
     view = client.get(f"{path}/status").json()
-    assert view["generate_now"]
+    assert view["on_demand"]
     job = jobs(client)[0]
     assert job.status in ACTIVE_STATUSES
     tick(client)
@@ -685,7 +684,7 @@ def test_back_to_auto_hands_the_reel_back_to_the_timer(reel_client):
     )
     assert result.status_code == 200, result.text
     view = client.get(f"{path}/status").json()
-    assert not view["generate_now"]
+    assert not view["on_demand"]
     # The click retired the in-progress attempt like any other admin act and reset the
     # quiet period, so the countdown is meaningful again and starts from the full wait.
     assert view["idle_remaining_seconds"] > 0
@@ -713,7 +712,7 @@ def test_generate_now_is_revision_checked_and_resumes_a_paused_reel(reel_client)
         == 200
     )
     view = client.get(f"{path}/status").json()
-    assert view["paused"] and not view["generate_now"]
+    assert view["paused"] and not view["on_demand"]
     assert view["idle_remaining_seconds"] is None
     tick(client, quiet=True)
     assert not jobs(client)
@@ -726,7 +725,7 @@ def test_generate_now_is_revision_checked_and_resumes_a_paused_reel(reel_client)
     )
     assert result.status_code == 200, result.text
     view = client.get(f"{path}/status").json()
-    assert not view["paused"] and view["generate_now"]
+    assert not view["paused"] and view["on_demand"]
     tick(client)
     assert len(jobs(client)) == 1
 
@@ -741,22 +740,44 @@ def test_generate_now_is_revision_checked_and_resumes_a_paused_reel(reel_client)
     )
 
 
-def test_generate_now_round_trips_through_the_settings(reel_client):
+def test_the_on_demand_request_belongs_to_the_reel_not_to_the_settings(reel_client):
     client, detail, _, _ = reel_client
     settings, path = configure(client, detail)
-    assert not settings["generate_now"]
+    # The shared document describes what every reel has in common. "Generate now" is not one of
+    # those things -- it is a request about one collection -- so it is not in the document at all,
+    # and saving the document cannot set it.
+    assert "generate_now" not in settings
+    assert "on_demand" not in settings
 
-    updated = update(client, settings, generate_now=True)
-    assert updated.status_code == 200, updated.text
-    assert updated.json()["generate_now"]
-    assert client.get("/api/admin/demo-reels").json()["generate_now"]
-
-    # The status endpoint agrees, and the countdown stands aside while the override is set.
+    # The request travels the reel's own route and the reel's own status reports it.
+    assert (
+        client.post(
+            path + "/actions",
+            headers={"X-CSRF-Token": csrf(client)},
+            json={"action": "generate_now", "revision": settings["revision"]},
+        ).status_code
+        == 200
+    )
     view = client.get(f"{path}/status").json()
-    assert view["generate_now"] and view["idle_remaining_seconds"] is None
+    assert view["on_demand"] and view["idle_remaining_seconds"] is None
+    # The other reel in the library is unaffected: one collection asking says nothing about
+    # another, which is the whole difference from the appliance-wide flag this replaced.
+    other = next(
+        (
+            entry
+            for entry in client.get("/api/demo-reels").json()
+            if entry["lora_identity"] != path.rsplit("/", 1)[1]
+        ),
+        None,
+    )
+    assert other is not None
+    other_view = client.get(
+        f"/api/demo-reels/{other['library_key']}/{other['lora_identity']}/status"
+    ).json()
+    assert not other_view["on_demand"]
 
     # An act bumps the revision, and a settings save from before it conflicts rather than
-    # clobbering the switch somebody else just moved.
+    # clobbering what somebody else just changed.
     assert (
         client.post(
             path + "/actions",
@@ -765,8 +786,9 @@ def test_generate_now_round_trips_through_the_settings(reel_client):
         ).status_code
         == 200
     )
-    stale = update(client, updated.json(), generate_now=False)
-    assert stale.status_code == 409
+    stale = update(client, client.get("/api/admin/demo-reels").json())
+    assert stale.status_code == 200, stale.text
+    assert not client.get(f"{path}/status").json()["on_demand"]
 
 
 def test_generate_now_survives_a_restart(reel_client):
@@ -792,11 +814,100 @@ def test_generate_now_survives_a_restart(reel_client):
     restarted = DemoReelService(container)
     client.portal.call(restarted.recover)
     with container.db.session_factory() as session:
-        assert session.get(DemoReelConfig, 1).generate_now
+        reel = session.scalar(select(DemoReel))
+        assert reel is not None and reel.on_demand
     restarted.step()
     jobs_after = jobs(client)
     assert len(jobs_after) == 1
     assert jobs_after[0].id != first.id
+
+
+def test_an_on_demand_reel_is_generated_ahead_of_the_others(reel_client):
+    """Asking one collection for its images now puts that collection first.
+
+    The appliance-wide flag this replaced only skipped the quiet period, so pressing it on any
+    reel left the worker to fill whichever reel the global order happened to reach first — which
+    could be another LoRA's. The request now belongs to the collection it was made on.
+    """
+
+    client, detail, _, _ = reel_client
+    _, path = configure(client, detail)
+    headers = {"X-CSRF-Token": csrf(client)}
+
+    # Beta is the library's second LoRA, so the appliance's own order puts Alpha's images first.
+    # Asking for Beta is the only thing that changes that.
+    beta = next(entry for entry in client.get("/api/demo-reels").json() if entry["label"] == "Beta")
+    beta_path = f"/api/demo-reels/{beta['library_key']}/{beta['lora_identity']}"
+    assert (
+        client.post(
+            f"{beta_path}/actions",
+            headers=headers,
+            json={
+                "action": "generate_now",
+                "revision": client.get(f"{path}/status").json()["revision"],
+            },
+        ).status_code
+        == 200
+    )
+
+    # No quiet tick: the request replaces the wait on its own, and it replaces it for this reel.
+    tick(client)
+    first = jobs(client)[-1]
+    assert "Beta" in first.final_prompt
+    finish(client, first.id)
+    tick(client)
+    assert "Beta" in jobs(client)[-1].final_prompt
+
+
+def test_an_on_demand_request_ends_when_the_collection_is_complete(reel_client):
+    """The appliance hands itself back to the timer once the collection is finished.
+
+    A request that stayed set would keep skipping the quiet period forever, so completing the
+    reel it was made for is what retires it.
+    """
+
+    client, detail, _, _ = reel_client
+    _, path = configure(client, detail)
+
+    assert (
+        client.post(
+            f"{path}/actions",
+            headers={"X-CSRF-Token": csrf(client)},
+            json={
+                "action": "generate_now",
+                "revision": client.get(f"{path}/status").json()["revision"],
+            },
+        ).status_code
+        == 200
+    )
+    # Complete the collection first, by the ordinary route: two graded checkpoints, one slot.
+    # Each `finish` reports activity, and real work ends an on-demand request like any other, so
+    # the request is made again afterwards -- which is the situation under test.
+    for _ in range(2):
+        tick(client, quiet=True)
+        finish(client, jobs(client)[-1].id)
+    view = client.get(f"{path}/status").json()
+    assert view["completed"] == view["expected"] == 2
+    assert not view["on_demand"]
+
+    # A request made for a collection that is already complete has nothing to dispatch to.
+    assert (
+        client.post(
+            f"{path}/actions",
+            headers={"X-CSRF-Token": csrf(client)},
+            json={"action": "generate_now", "revision": view["revision"]},
+        ).status_code
+        == 200
+    )
+    assert client.get(f"{path}/status").json()["on_demand"]
+
+    # The worker's next look is what retires it, rather than it standing forever and skipping the
+    # quiet period for a collection that owes nothing.
+    tick(client)
+    view = client.get(f"{path}/status").json()
+    assert not view["on_demand"]
+    # With nothing left to make and no request standing, the quiet period is what waits again.
+    assert view["idle_remaining_seconds"] > 0
 
 
 def test_three_failures_have_persisted_backoff_then_allow_other_work_and_manual_retry(reel_client):

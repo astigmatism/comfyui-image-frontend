@@ -15,11 +15,6 @@ class DemoReelConfig(Base):
     id: Mapped[int] = mapped_column(Integer, primary_key=True, default=1)
     revision: Mapped[int] = mapped_column(Integer, default=0)
     paused: Mapped[bool] = mapped_column(Boolean, default=False)
-    # The administrator's "generate now": while it is set the idle worker dispatches without
-    # waiting out the quiet period. One appliance-wide switch, like `paused`, because the idle
-    # worker is one; it ends when real work in the application does, or when someone chooses
-    # "back to automatic", and it survives a restart because the decision does not.
-    generate_now: Mapped[bool] = mapped_column(Boolean, default=False)
     rating_user_id: Mapped[str | None] = mapped_column(
         String(36), ForeignKey("users.id", ondelete="SET NULL")
     )
@@ -46,6 +41,13 @@ class DemoReel(Base):
         String(36), ForeignKey("collections.id", ondelete="CASCADE"), unique=True
     )
     disabled: Mapped[bool] = mapped_column(Boolean, default=False)
+    # The administrator's "generate now", asked for on this collection. While it is set the idle
+    # worker dispatches this reel's missing entries without waiting out the quiet period, and it
+    # dispatches them ahead of every other reel's, because the intent it carries is per collection:
+    # make *this* reel's pictures now. It clears itself once this reel has nothing dispatchable
+    # left, and real work in the application ends it, exactly as the appliance-wide flag it
+    # replaced did. It survives a restart because the decision does not.
+    on_demand: Mapped[bool] = mapped_column(Boolean, default=False)
 
 
 class DemoReelEntry(Base):

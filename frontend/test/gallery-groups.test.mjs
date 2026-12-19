@@ -45,7 +45,9 @@ test("a reel's ordered wall sections by prompt slot and titles each section with
   // count is what the section holds rather than a run the acceptance order split.
   assert.match(markup, /class="demo-reel-index-group-name">Portrait<\/span>/);
   assert.match(markup, /class="demo-reel-index-group-name">Prompt 2<\/span>/);
-  assert.match(markup, /data-group-count="2"[\s\S]*?>2 generations</);
+  // A reel holds images, not generations: the word is the one a person would use for what the
+  // section is counting.
+  assert.match(markup, /data-group-count="2"[\s\S]*?>2 images</);
   // A reel's heading is the slot's name, not a prompt diff, and its section carries no group
   // selection: the reel's wall is selected whole or card by card.
   assert.doesNotMatch(markup, /data-group-changes/);

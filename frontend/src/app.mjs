@@ -5,7 +5,8 @@ import {
   demoReelIndexMarkup,
   demoReelRerunApi,
   demoReelRerunScope,
-  demoReelStatusStripMarkup,
+  demoReelControlBarMarkup,
+  demoReelGaps,
   formatIdleCountdown,
   normalizeReelIndexSort,
   reelForCollection,
@@ -981,11 +982,31 @@ async function handleClick(event) {
     else if (action === "set-reel-sort") updateReelSort(target.dataset.reelSort);
     else if (action === "retry-demo-reels") void loadReels();
     else if (action === "demo-reel-settings") openReelSettings();
-    else if (action === "demo-reel-generate-now") await demoReelAction("generate_now");
-    else if (action === "demo-reel-back-to-auto") await demoReelAction("back_to_auto");
-    else if (action === "demo-reel-pause") await demoReelAction("pause");
-    else if (action === "demo-reel-resume") await demoReelAction("resume");
-    else if (action === "demo-reel-retry") await demoReelAction("retry");
+    // The three generation positions are one control, so one handler reads which was chosen. It
+    // posts the one act that reaches it from where the appliance actually is: choosing "Automatic"
+    // from "Off" resumes the worker, and from "Now" takes an on-demand request back off the reel.
+    // Choosing the position already held posts nothing at all.
+    else if (action === "demo-reel-position") {
+      const position = target.dataset.reelPosition;
+      const current = state.reelStatus?.paused
+        ? "off"
+        : state.reelStatus?.on_demand
+          ? "now"
+          : "automatic";
+      if (position === current) return;
+      await demoReelAction(
+        position === "off"
+          ? "pause"
+          : position === "now"
+            ? "generate_now"
+            : current === "off"
+              ? "resume"
+              : "back_to_auto",
+      );
+    }
+    else if (action === "demo-reel-edit-lora") await openReelLoraEditor("edit");
+    else if (action === "demo-reel-move-group") await openReelLoraEditor("move");
+    else if (action === "demo-reel-delete-lora") await deleteReelLora();
     else if (action === "rerun-generation") openReelRerun(target.dataset.generationId);
     else if (action === "reel-regenerate") await demoReelAction("regenerate", [target.dataset.generationId]);
     else if (action === "new-collection") openCollectionDialog("create", target);
@@ -4032,6 +4053,187 @@ function openReelRerun(id) {
   openPromptRerun({ body: { generation_ids: [id], collection_ids: [], demo_reel: scope } });
 }
 
+// ---------------------------------------------------------------------------
+// The LoRA this reel belongs to.
+//
+// A reel is one LoRA's, and an administrator who is looking at its wall is looking at that LoRA's
+// work, so the acts that belong to the LoRA belong on this bar rather than three clicks away in the
+// library. Nothing here invents an endpoint: the library's own operations carry the title and
+// trigger word and the removal, and the grouping route carries the membership.
+//
+// The library is read when the bar is first used rather than with the reel's status, because the
+// status is polled every few seconds and this data is not.
+// ---------------------------------------------------------------------------
+
+let reelLoraLibrary = null;
+
+async function reelLoraItem() {
+  const reel = state.reel;
+  if (!reel) return null;
+  if (!reelLoraLibrary || reelLoraLibrary.key !== reel.library_key) {
+    const view = await api("/api/admin/lora-library");
+    const libraries = Array.isArray(view?.libraries) ? view.libraries : [];
+    reelLoraLibrary = libraries.find((library) => library.key === reel.library_key) || null;
+  }
+  const library = reelLoraLibrary;
+  if (!library) return null;
+  const item = (library.items || []).find((entry) => entry.lora_identity === reel.lora_identity);
+  return item ? { library, item } : null;
+}
+
+// Editing the title and the trigger word is one operation, and the trigger word is part of what
+// every image in this collection is made from: the prompt is the slot's text with `{subject}`
+// replaced by it. Changing the title alone invalidates nothing.
+async function openReelLoraEditor(kind) {
+  const reel = state.reel;
+  if (!reel || !canManageReel()) return;
+  let found;
+  try {
+    found = await reelLoraItem();
+  } catch (error) {
+    toast(error.message || "The LoRA library could not be read.", "error");
+    return;
+  }
+  if (!found) {
+    toast("This LoRA is no longer in its library.", "error");
+    void loadReels();
+    return;
+  }
+  const { library, item } = found;
+  if (kind === "move") {
+    let grouping;
+    try {
+      grouping = await api(`/api/lora-library/${encodeURIComponent(library.key)}/groups`);
+    } catch (error) {
+      toast(error.message || "The groups could not be read.", "error");
+      return;
+    }
+    const groups = Array.isArray(grouping?.groups) ? grouping.groups : [];
+    const current = grouping?.assignments?.[reel.lora_identity] || "uncategorized";
+    const choice = window.prompt(
+      `Move “${item.label || reel.label}” to a group.\n\nAvailable groups: ${groups.map((group) => group.name).join(", ")}`,
+      groups.find((group) => group.id === current)?.name || "",
+    );
+    if (choice === null) return;
+    const group = groups.find((entry) => entry.name.toLowerCase() === choice.trim().toLowerCase());
+    if (!group) {
+      toast(`No group named “${choice.trim()}”.`, "error");
+      return;
+    }
+    try {
+      await api(
+        `/api/admin/lora-library/${encodeURIComponent(library.key)}/group-memberships/${encodeURIComponent(reel.lora_identity)}`,
+        { method: "PUT", body: JSON.stringify({ revision: grouping.revision, group_id: group.id }) },
+      );
+    } catch (error) {
+      toast(error.message || "The group change could not be saved.", "error");
+      return;
+    }
+    // The reel index opens in the dialog's group order, so moving a LoRA moves its tile too.
+    await loadReels();
+    await refreshReelStatus();
+    toast(`“${item.label || reel.label}” is now in ${group.name}.`, "success");
+    return;
+  }
+  const title = window.prompt("Display title", item.label || reel.label);
+  if (title === null) return;
+  const trigger = window.prompt("Trigger word", item.trigger_word || "");
+  if (trigger === null) return;
+  const displayName = title.trim();
+  const triggerWord = trigger.trim();
+  if (!displayName) {
+    toast("Enter the display title.", "error");
+    return;
+  }
+  if (
+    displayName === String(item.label ?? "").trim()
+    && triggerWord === String(item.trigger_word ?? "").trim()
+  ) {
+    toast("Change the title or trigger word before saving.", "error");
+    return;
+  }
+  try {
+    await runReelLoraOperation("edit", library, {
+      lora_id: item.id,
+      display_name: displayName,
+      trigger_word: triggerWord,
+    });
+  } catch (error) {
+    toast(error.message || "The LoRA details could not be saved.", "error");
+    return;
+  }
+  // The trigger word is inside every image's prompt, so saving it invalidates this collection's
+  // pictures; the wall is re-read rather than left showing images that are about to be replaced.
+  await loadReels();
+  await refreshReelStatus();
+  toast("LoRA details updated. This reel's images will be made again.", "success");
+}
+
+// A LoRA operation is a durable server-side job: it is created with an idempotency key and the
+// library revision it was planned against, then polled until it settles. The LoRA library owns
+// that lifecycle; this only starts one and waits for it, because the reel's bar has nowhere to put
+// a progress bar and an administrator who pressed a button wants to know whether it worked.
+async function runReelLoraOperation(kind, library, fields) {
+  const created = await api("/api/admin/lora-operations", {
+    method: "POST",
+    body: JSON.stringify({
+      kind,
+      library: library.key,
+      expected_library: library.expected_library,
+      idempotency_key: crypto.randomUUID(),
+      ...fields,
+    }),
+  });
+  let operation = created;
+  for (let attempt = 0; attempt < 60 && !["succeeded", "failed", "repair_required"].includes(operation.status); attempt += 1) {
+    await new Promise((resolve) => window.setTimeout(resolve, 1000));
+    operation = await api(`/api/admin/lora-operations/${encodeURIComponent(operation.id)}`);
+  }
+  if (operation.status !== "succeeded") {
+    throw new Error(operation.message || `The LoRA operation ended as ${operation.status}.`);
+  }
+  return operation;
+}
+
+// Deleting the LoRA retires its reel for every account, so the wall this bar sits above is about to
+// stop existing: the viewer is handed back to the index of reels rather than left looking at one.
+async function deleteReelLora() {
+  const reel = state.reel;
+  if (!reel || !canManageReel()) return;
+  let found;
+  try {
+    found = await reelLoraItem();
+  } catch (error) {
+    toast(error.message || "The LoRA library could not be read.", "error");
+    return;
+  }
+  if (!found) {
+    toast("This LoRA is no longer in its library.", "error");
+    void loadReels();
+    return;
+  }
+  const { library, item } = found;
+  const name = item.label || reel.label;
+  if (
+    !window.confirm(
+      `Remove “${name}” from all ${library.members?.length || 0} library workflow${(library.members?.length || 0) === 1 ? "" : "s"} and delete its weight file? Its Demo Reel and its picture in the LoRA library are deleted for everyone. Historical generations stay visible, but exact regeneration with that weight will no longer be possible.`,
+    )
+  ) {
+    return;
+  }
+  try {
+    await runReelLoraOperation("remove", library, { lora_id: item.id });
+  } catch (error) {
+    toast(error.message || "The LoRA could not be removed.", "error");
+    return;
+  }
+  reelLoraLibrary = null;
+  await loadReels();
+  if (isReelsRoute()) void showReelsIndex();
+  else window.location.hash = reelsRouteHash;
+  toast(`“${name}” was removed. Its Demo Reel images are gone.`, "success");
+}
+
 function canManageReel() {
   return state.session?.user?.role === "admin";
 }
@@ -4071,21 +4273,26 @@ function stopReelCountdown() {
   }
 }
 
+// The countdown is no longer a sentence above the images: the wall's empty frames answer "what is
+// missing", and the wait is an answer to a question nobody asked out loud. It lives in the count's
+// own tooltip, and this keeps that tooltip honest between polls, because the server's remaining
+// time is a snapshot.
 function syncReelCountdown() {
   stopReelCountdown();
   const host = document.querySelector("#demo-reel-status");
   const node = host?.querySelector("[data-reel-countdown]");
   const remaining = Number(state.reelStatus?.idle_remaining_seconds);
   if (!node || !Number.isFinite(remaining) || remaining <= 0) return;
+  const base = node.title.replace(/ · the appliance starts in .*$/, "");
   reelCountdownDeadline = Date.now() + remaining * 1000;
   reelCountdownTimer = window.setInterval(() => {
     const left = Math.ceil((reelCountdownDeadline - Date.now()) / 1000);
     if (left <= 0) {
-      node.textContent = "";
+      node.title = base;
       stopReelCountdown();
       return;
     }
-    node.textContent = `starts in ${formatIdleCountdown(left)}`;
+    node.title = `${base} · the appliance starts in ${formatIdleCountdown(left)}`;
   }, 1000);
 }
 
@@ -4094,7 +4301,11 @@ async function refreshReelStatus() {
   if (!reel) return;
   const token = ++reelStatusToken;
   const path = `/api/demo-reels/${encodeURIComponent(reel.library_key)}/${encodeURIComponent(reel.lora_identity)}/status`;
-  const previous = demoReelEmptyMarkup(state.reelStatus);
+  const previousEmpty = demoReelEmptyMarkup(state.reelStatus);
+  // The wall draws the reel's gaps, so the gaps are part of what a poll can change. Comparing them
+  // is what lets an image arriving remove its empty frame, and a slot being added draw one, without
+  // rebuilding the whole wall on every poll.
+  const previousGaps = gapSignature(state.reelStatus);
   try {
     const status = await api(path);
     if (token !== reelStatusToken || state.reel !== reel) return;
@@ -4107,18 +4318,34 @@ async function refreshReelStatus() {
     state.reelStatusMessage = error.message || "The Demo Reel status is unavailable.";
   }
   syncReelStatusStrip();
-  // The empty grid is the one thing the answer changes: "nothing yet" and "this reel is switched
-  // off" are different sentences over the same absence. Nothing else about a poll redraws the
-  // wall of images, because rebuilding cards under a pointer that is reading them costs more
-  // than a sentence two seconds old is worth.
-  if (state.reel === reel && !state.generations.length && previous !== demoReelEmptyMarkup(state.reelStatus)) renderGallery();
+  // Two things about a poll redraw the wall: the empty grid, because "nothing yet" and "this reel
+  // is switched off" are different sentences over the same absence; and the gaps, because an empty
+  // frame standing in a slot's grid is the reel saying what it still owes. Nothing else is worth
+  // rebuilding cards under a pointer that is reading them for.
+  if (
+    state.reel === reel
+    && (
+      (!state.generations.length && previousEmpty !== demoReelEmptyMarkup(state.reelStatus))
+      || gapSignature(state.reelStatus) !== previousGaps
+    )
+  ) {
+    renderGallery();
+  }
+}
+
+// A stable description of the gaps a reel's wall would draw, so a poll can tell "the same three
+// frames" from "a different three" without comparing structures.
+function gapSignature(status) {
+  return demoReelGaps(status)
+    .map((slot) => `${slot.title}:${slot.gaps.map((gap) => `${gap.checkpointId}/${gap.blocked ? 1 : 0}`).join(",")}`)
+    .join("|");
 }
 
 function syncReelStatusStrip() {
   const host = document.querySelector("#demo-reel-status");
   if (!host) return;
   const markup = state.reel && !state.reelsIndex
-    ? demoReelStatusStripMarkup(state.reelStatus, { error: state.reelStatusMessage })
+    ? demoReelControlBarMarkup(state.reelStatus, { reel: state.reel, error: state.reelStatusMessage })
     : "";
   if (host.dataset.markup !== markup) {
     host.dataset.markup = markup;
@@ -6891,6 +7118,10 @@ function renderGallery() {
       actionsMarkup: galleryCardActions(),
       checkpointCaption: galleryCardCaption(),
       emptyMarkup: state.reel && !galleryFilterActive(state) ? demoReelEmptyMarkup(state.reelStatus) : null,
+      // The reel's wall draws its own gaps, so the control bar above it does not have to narrate
+      // them. A filtered view hides cards, and a gap for a hidden card would be a promise the
+      // view is not keeping, so the gaps follow the same filter the cards do.
+      reelSlots: state.reel && !galleryFilterActive(state) ? demoReelGaps(state.reelStatus) : null,
     }));
   });
   applyCollectionActivity({ counts: false });

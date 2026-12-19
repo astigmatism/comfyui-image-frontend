@@ -1742,6 +1742,10 @@ export function galleryMarkup(
     emptyMarkup = null,
     flatCollections = false,
     reviewMode = false,
+    // A reel's own matrix: one entry per prompt slot in the settings' order, each carrying the gaps
+    // that slot still owes. Only an ordered wall has one: a personal folder's missing pictures are
+    // not knowable from a folder.
+    reelSlots = null,
   } = {},
 ) {
   // A Demo Reel is an ordinary collection wearing the gallery's own cards. What the reel adds is the
@@ -1766,7 +1770,7 @@ export function galleryMarkup(
   // model that made each card, and By Sequence's one plain grid. All three keep the same
   // newest-first card order inside them, except a reel's ordered wall, which keeps the order it is
   // given and heads its sections with the prompt slots it is made of.
-  const cards = classic ? (ordered && promptGroups ? promptGroupsMarkup(generations, cardMarkup, { ...promptGroups, ordered })
+  const cards = classic ? (ordered && promptGroups ? promptGroupsMarkup(generations, cardMarkup, { ...promptGroups, ordered, reelSlots, placeholderMarkup: (gap) => reelPlaceholderCardMarkup(gap, { checkpointTiers }) })
     : `<div class="classic-gallery-grid">${flatCards()}</div>`)
     : checkpointGroups ? checkpointGroupsMarkup(generations, cardMarkup, checkpointGroups)
     : promptGroups ? promptGroupsMarkup(generations, cardMarkup, promptGroups) : flatCards();
@@ -2020,6 +2024,27 @@ const THUMBNAIL_HIDDEN_ICON = `<svg viewBox="0 0 24 24" aria-hidden="true" focus
 export function collectionThumbnailsHidden(collections, collectionId) {
   if (!collectionId || !Array.isArray(collections)) return false;
   return collections.find((collection) => collection?.id === collectionId)?.previews_enabled === false;
+}
+
+// A Demo Reel's wall says what it is missing by drawing the gaps. An entry with no image is a card
+// with no picture: the same frame, in the position its image will take, captioned with the
+// checkpoint that will make it and ranked the way a finished card is.
+//
+// It is not a card a person can act on. There is no image to open, favourite, copy, or delete, so
+// it carries no action row and no selection control, and it is announced as what it is rather than
+// as an empty button.
+export function reelPlaceholderCardMarkup(gap, { checkpointTiers = {} } = {}) {
+  const grade = gap.checkpointId ? checkpointRank(gap.checkpointId, checkpointTiers) : "";
+  const rank = grade ? checkpointRankMarkup(grade) : "";
+  const reason = gap.blocked
+    ? "The appliance could not make this image yet."
+    : "No image yet.";
+  return `<article class="gallery-card reel-placeholder-card" data-gallery-card="reel-placeholder" data-reel-checkpoint="${escapeHtml(gap.checkpointId)}" aria-label="${escapeHtml(`${gap.checkpointLabel}: ${reason}`)}">
+    <div class="card-media-frame">
+      <div class="reel-placeholder-body" aria-hidden="true">${icon("reel")}<span>No image yet</span></div>
+    </div>
+    <div class="card-caption-strip">${rank}<span class="checkpoint-name">${escapeHtml(gap.checkpointLabel)}</span></div>
+  </article>`;
 }
 
 export function galleryCardMarkup(generation, { hideThumbnail = false, checkpointTiers = {}, actionsMarkup = cardActionsMarkup, checkpointCaption = "reveal" } = {}) {
