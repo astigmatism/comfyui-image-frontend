@@ -114,7 +114,6 @@ export function shellMarkup(state) {
             collectionsStatus: state.collectionsStatus,
             reelsIndex: Boolean(state.reelsIndex),
             reel: state.reel || null,
-            homeRoute: state.personalRoute || null,
           })}</div>
           <div id="gallery-selection-toolbar" class="gallery-selection-toolbar" role="group" aria-label="Selection actions" hidden></div>
           <div class="topbar-spacer"></div>
@@ -1925,15 +1924,13 @@ export function collectionTileMarkup(collection) {
 export function renderCollectionBar(
   collections,
   currentCollectionId,
-  { collectionsStatus = "ready", reelsIndex = false, reel = null, homeRoute = null, reviewFilter = false } = {},
+  { collectionsStatus = "ready", reelsIndex = false, reel = null, reviewFilter = false } = {},
 ) {
-  // Home is the personal view the viewer came from. A Demo Reel is another account's collection,
-  // so the folders it sits in belong to nobody looking at it, and the trail has to start from
-  // where the viewer was rather than from where the collection is.
-  const homeHref = homeRoute ? `#/c/${encodeURIComponent(homeRoute)}` : "#/";
-  const homeCrumb = reel || reelsIndex
-    ? `<a href="${homeHref}" data-action="open-collection" data-collection-id="${escapeHtml(homeRoute || "")}">Home</a>`
-    : currentCollectionId
+  // Home is the literal root, wherever the viewer is. A Demo Reel is another account's collection,
+  // so the folders it sits in belong to nobody looking at it, and the trail still starts at Home
+  // rather than pretending a reel's address is somewhere the viewer had been.
+  const homeCrumb =
+    reel || reelsIndex || currentCollectionId
       ? '<a href="#/" data-action="open-collection" data-collection-id="">Home</a>'
       : '<span aria-current="location">Home</span>';
   const ancestors = reel || reelsIndex ? [] : collectionAncestors(collections, currentCollectionId);

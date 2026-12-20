@@ -1023,47 +1023,49 @@ test("the index opens in the LoRA dialog's group order, and the alphabetical wal
   }
 });
 
-// "Home" in a reel's breadcrumb means the personal view the viewer walked in from, so it must never
-// mean the reel the viewer is already looking at. A fresh load restores the address bar before the
-// reel index has been read, which used to leave a reload on a reel's route remembering the reel as
-// though it were the viewer's own - and "Home" then led straight back into the same reel.
-test("a reload on a reel's route leaves Home meaning Home, not the reel", async ({ page }) => {
+// "Home" is the literal root wherever the viewer is. Inside a Demo Reel it must never mean the reel
+// the viewer is already looking at: a reel's collection belongs to the appliance, so it is not
+// somewhere the viewer was. This used to remember the last personal route and offer that as "Home",
+// which led back into the same reel after a reload on a reel's route.
+test("Home means the root inside a reel, including after a reload on the reel's own route", async ({ page }) => {
   test.setTimeout(60_000);
   await reelApi(page);
   const bar = page.locator("#collection-bar");
-  // A fresh load directly on the reel's own route: the address bar is restored before the reel
-  // index has been read, so this is exactly the sequence that used to poison the memory.
+  const home = bar.locator('.collection-crumbs a[data-action="open-collection"]');
+  // A fresh load directly on the reel's own route.
   await page.goto(`/#/c/${reelCollection}`);
   await expect(bar.locator('[aria-current="location"]')).toHaveText("Alpha");
+  await expect(home).toHaveAttribute("href", "#/");
+  await expect(home).toHaveAttribute("data-collection-id", "");
   await page.reload();
   await expect(bar.locator('[aria-current="location"]')).toHaveText("Alpha");
-  // The index has now been read and contradicts the memory, so Home points at Home.
-  await expect(bar.locator('.collection-crumbs a[data-action="open-collection"]')).toHaveAttribute("data-collection-id", "");
-  await expect(bar.locator('.collection-crumbs a[data-action="open-collection"]')).toHaveAttribute("href", "#/");
-  await bar.locator('.collection-crumbs a[data-action="open-collection"]').click();
+  await expect(home).toHaveAttribute("href", "#/");
+  await expect(home).toHaveAttribute("data-collection-id", "");
+  await home.click();
   await expect(page).toHaveURL(/#\/$/);
   await expect(bar.locator('[aria-current="location"]')).toHaveText("Home");
 });
 
-// The memory is only wrong when the index contradicts it: a viewer's own folder is still where
-// "Home" leads from a reel, because that folder is genuinely the view they walked in from.
-test("a reel's Home still leads back to the folder the viewer walked in from", async ({ page }) => {
+// The root is where "Home" leads from a reel even when the viewer walked in from one of their own
+// folders: the breadcrumb names the root, not the folder that happens to predate the reel.
+test("Home leads to the root from a reel opened after walking into a folder", async ({ page }) => {
   test.setTimeout(60_000);
   await reelApi(page);
   const bar = page.locator("#collection-bar");
-  // The fixture's one personal collection, arrived at by address so the test states plainly which
-  // route the memory is being asked to remember.
+  const home = bar.locator('.collection-crumbs a[data-action="open-collection"]');
   await page.goto("/#/c/own");
   await expect(bar.locator('[aria-current="location"]')).toHaveText("My folder");
   await page.getByRole("button", { name: "Demo Reels", exact: true }).click();
   await expect(page).toHaveURL(/#\/reels$/);
+  // On the reel index Home is the root too.
+  await expect(home).toHaveAttribute("href", "#/");
+  await expect(home).toHaveAttribute("data-collection-id", "");
   await page.locator(`.demo-reel-tile-open[data-collection-id="${reelCollection}"]`).click();
   await expect(page).toHaveURL(new RegExp(`#/c/${reelCollection}$`));
-  // Here Home means the folder, not the reel and not Home.
-  await expect(bar.locator('.collection-crumbs a[data-action="open-collection"]')).toHaveAttribute("data-collection-id", "own");
-  await page.locator('#collection-bar [data-action="open-reels"]').click();
-  await expect(page).toHaveURL(/#\/reels$/);
-  await bar.locator('.collection-crumbs a[data-action="open-collection"]').click();
-  await expect(page).toHaveURL(/#\/c\/own$/);
-  await expect(bar.locator('[aria-current="location"]')).toHaveText("My folder");
+  // Inside the reel it is still the root, not the folder and not the reel.
+  await expect(home).toHaveAttribute("href", "#/");
+  await expect(home).toHaveAttribute("data-collection-id", "");
+  await home.click();
+  await expect(page).toHaveURL(/#\/$/);
+  await expect(bar.locator('[aria-current="location"]')).toHaveText("Home");
 });

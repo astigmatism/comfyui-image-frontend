@@ -10,7 +10,6 @@ import {
   formatIdleCountdown,
   normalizeReelIndexSort,
   reelForCollection,
-  settlePersonalRoute,
   REEL_INDEX_SORT_STORAGE_KEY,
 } from "./demo-reels.mjs";
 import { installActivityReporting } from "./user-activity.mjs";
@@ -316,9 +315,6 @@ const state = {
   // and the revision an administrator's pause or resume has to quote.
   reelStatus: null,
   reelStatusMessage: null,
-  // A reel belongs to the appliance rather than to the viewer, so the folders it sits in are not
-  // the viewer's; "Home" in its breadcrumb means the personal view they walked in from.
-  personalRoute: null,
   generations: [],
   nextCursor: null,
   loadingMore: false,
@@ -3841,14 +3837,9 @@ function currentGalleryRoute() {
   return state.currentCollectionId;
 }
 
-function setGalleryRoute(route, { rememberHome = true } = {}) {
+function setGalleryRoute(route) {
   state.currentCollectionId = route;
   state.gallerySkippedCursor = null;
-  // A reel belongs to the appliance rather than to whoever is looking at it, so the folders it
-  // lives in are nobody's; "Home" in its breadcrumb means the personal view the viewer walked in
-  // from. Only a personal route - including Home itself - rewrites that memory, and the index
-  // leaves it alone so walking Home from a reel one deep still leads back where the viewer was.
-  if (rememberHome && !reelForCollection(state.reels, route)) state.personalRoute = route;
   deriveReelView();
 }
 
@@ -3963,16 +3954,10 @@ async function loadReels(signal = applicationStartupController?.signal) {
     state.reelsMessage = error.message || "Demo Reels are temporarily unavailable.";
   }
   // The index is what makes a collection a reel, so a fresh read can start or end a reel view -
-  // and the top bar's button appears with the first reel the account was offered. It is also the
-  // first moment the app can say whether the route it restored from the address bar was the
-  // viewer's own: a fresh load remembers the route before the index is read, so a reload on a
-  // reel's route would otherwise leave "Home" pointing at the reel the viewer is already in.
-  const homeBefore = state.personalRoute;
-  state.personalRoute = settlePersonalRoute(state.reels, state.personalRoute);
-  const homeSettled = state.personalRoute !== homeBefore;
+  // and the top bar's button appears with the first reel the account was offered.
   const reelViewChanged = deriveReelView();
   syncReelsLaunchButton();
-  if (reelViewChanged || homeSettled || state.reelsIndex || state.reel) {
+  if (reelViewChanged || state.reelsIndex || state.reel) {
     renderCollectionBarHost();
     renderGallery();
   }
@@ -4027,7 +4012,7 @@ async function showReelsIndex() {
   cancelGalleryReads();
   state.observer?.disconnect();
   promptRerunProgress?.navigate();
-  setGalleryRoute(null, { rememberHome: false });
+  setGalleryRoute(null);
   state.reelsIndex = true;
   state.generations = [];
   state.nextCursor = null;
@@ -4448,7 +4433,6 @@ function renderCollectionBarHost() {
     collectionsStatus: state.collectionsStatus,
     reelsIndex: state.reelsIndex,
     reel: state.reel,
-    homeRoute: state.personalRoute,
     reviewFilter: Boolean(state.reviewFilter),
   });
   syncFavoritesFilterControl();

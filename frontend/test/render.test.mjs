@@ -3210,6 +3210,37 @@ test("collection bar renders escaped crumbs, current location, and no global pre
   assert.doesNotMatch(review, /Beta &lt;private&gt;/);
 });
 
+// "Home" is the literal root wherever the viewer is, including inside a Demo Reel: a reel's
+// collection belongs to the appliance, so the breadcrumb must not present it as somewhere the
+// viewer had been. It used to remember the last personal route and offer that as "Home", which
+// could lead back into the reel the viewer was already looking at.
+test("Home means the root in a reel and on the reel index, and is current only at Home", () => {
+  const collections = [{ id: "alpha", parent_id: null, name: "Alpha" }];
+  const reel = { collection_id: "reel-1", label: "Alpha" };
+  const homeLink = '<a href="#/" data-action="open-collection" data-collection-id="">Home</a>';
+
+  // Inside a reel, and on the reel index, Home is a link to the root - and the reel's own
+  // collection never appears in the trail as a place the viewer was.
+  const inReel = renderCollectionBar(collections, "reel-1", { collectionsStatus: "ready", reel });
+  assert.ok(inReel.includes(homeLink), "Home must link to the root inside a reel");
+  assert.match(inReel, /data-action="open-reels">Demo Reels<\/a>/);
+  assert.match(inReel, /aria-current="location">Alpha<\/span>/);
+  assert.doesNotMatch(inReel, /Beta|Folder/);
+
+  const onIndex = renderCollectionBar(collections, null, { collectionsStatus: "ready", reelsIndex: true });
+  assert.ok(onIndex.includes(homeLink), "Home must link to the root on the reel index");
+  assert.match(onIndex, /aria-current="location">Demo Reels<\/span>/);
+
+  // A folder behaves the same way it always did.
+  const inFolder = renderCollectionBar(collections, "alpha", { collectionsStatus: "ready" });
+  assert.ok(inFolder.includes(homeLink), "Home must link to the root inside a folder");
+
+  // Only at Home itself is Home the current location rather than a link.
+  const atHome = renderCollectionBar(collections, null, { collectionsStatus: "ready" });
+  assert.match(atHome, /<span aria-current="location">Home<\/span>/);
+  assert.doesNotMatch(atHome, /data-collection-id="">Home<\/a>/);
+});
+
 function nestedCollectionChain(levels) {
   return Array.from({ length: levels }, (_, index) => {
     const level = index + 1;
