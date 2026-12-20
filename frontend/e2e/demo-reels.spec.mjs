@@ -669,6 +669,130 @@ test("the bar counts the collection and offers the three generation positions", 
 });
 
 
+// The LoRA's details are asked for in one dialog. Two browser prompts in a row asked for the
+// display title and then the trigger word, and the first of them said only "Display title" — so a
+// person who came to change the trigger word was asked about the title first, and the field that
+// actually changes what the images are never appeared beside the one it belongs with.
+test("the reel's bar asks for the LoRA's title and trigger word in one dialog", async ({ page }, testInfo) => {
+  test.setTimeout(90_000);
+  const errors = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  await signIn(page);
+  const reel = await enableFirstReel(page);
+  try {
+    await page.goto("/");
+    await expect(page.locator("#gallery")).toBeVisible();
+    await page.evaluate((id) => { window.location.hash = `#/c/${id}`; }, reel.collection_id);
+    const bar = page.locator("#demo-reel-status");
+    await expect(bar.locator(".demo-reel-bar-name")).toHaveText(reel.loraLabel);
+
+    await bar.getByRole("button", { name: "Edit details", exact: true }).click();
+    const dialog = page.locator(".demo-reel-lora-dialog");
+    await expect(dialog).toBeVisible();
+    // Both fields are on screen at once, each holding the value it would save, and the heading says
+    // what the dialog is for rather than naming one field.
+    await expect(dialog.locator("h2")).toHaveText("Edit LoRA details");
+    const title = dialog.locator('[name="display_name"]');
+    const trigger = dialog.locator('[name="trigger_word"]');
+    await expect(title).toHaveValue(reel.loraLabel);
+    // The consequence of changing the trigger word is readable before anything is saved.
+    await expect(dialog).toContainText("{subject}");
+    await expect(dialog).toContainText("remake this collection's pictures");
+    await page.screenshot({ path: testInfo.outputPath("reel-lora-details-dialog.png"), animations: "disabled" });
+
+    // What this test is about is the dialog: that both fields arrive together, and that saving
+    // them posts the library's own edit operation with both values. Whether ComfyUI can apply it in
+    // this environment is the library's business, not the bar's, so the request is read rather than
+    // waited on.
+    const posted = [];
+    await page.route("**/api/admin/lora-operations", async (route) => {
+      posted.push(route.request().postDataJSON());
+      await route.fulfill({
+        status: 201,
+        contentType: "application/json",
+        body: JSON.stringify({ id: "00000000-0000-4000-8000-000000000001", status: "succeeded", result: {} }),
+      });
+    });
+    const before = await (await page.request.get("/api/admin/lora-library")).json();
+    const item = before.libraries.find((entry) => entry.key === "krea2").items
+      .find((entry) => entry.id === reel.loraItemId);
+    expect(item).toBeTruthy();
+    await title.fill(`${reel.loraLabel} II`);
+    await trigger.fill(`${item.trigger_word || reel.loraLabel} revised`);
+    await dialog.getByRole("button", { name: "Save details", exact: true }).click();
+    await expect(dialog).toBeHidden({ timeout: 30_000 });
+    await expect.poll(() => posted.length).toBe(1);
+    expect(posted[0]).toMatchObject({
+      kind: "edit",
+      library: "krea2",
+      lora_id: reel.loraItemId,
+      display_name: `${reel.loraLabel} II`,
+      trigger_word: `${item.trigger_word || reel.loraLabel} revised`,
+    });
+    // The operation carries the library revision it was planned against, so a concurrent change
+    // cannot be silently overwritten.
+    expect(posted[0].expected_library.length).toBeGreaterThan(0);
+  } finally {
+    await page.request.put(`/api/admin/lora-library/krea2/demo-reel/${reel.lora_identity}`, {
+      headers: { "X-CSRF-Token": (await (await page.request.get("/api/auth/session")).json()).csrf_token },
+      data: { enabled: false },
+    });
+  }
+  expect(errors).toEqual([]);
+});
+
+// Moving a LoRA offers the groups as a choice. Asking for a group's name to be typed made the
+// dialog a spelling test: a name that did not match exactly was refused with no list to check.
+test("the reel's bar offers the LoRA's groups as a choice", async ({ page }) => {
+  test.setTimeout(90_000);
+  await signIn(page);
+  const reel = await enableFirstReel(page);
+  try {
+    const session = await (await page.request.get("/api/auth/session")).json();
+    const before = await (await page.request.get("/api/lora-library/krea2/groups")).json();
+    const created = await page.request.post("/api/admin/lora-library/krea2/groups", {
+      headers: { "X-CSRF-Token": session.csrf_token },
+      data: { revision: before.revision, name: "Dialog probe group" },
+    });
+    expect(created.ok(), await created.text()).toBe(true);
+    const group = (await created.json()).groups.find((entry) => entry.name === "Dialog probe group");
+
+    await page.goto("/");
+    await expect(page.locator("#gallery")).toBeVisible();
+    await page.evaluate((id) => { window.location.hash = `#/c/${id}`; }, reel.collection_id);
+    const bar = page.locator("#demo-reel-status");
+    await bar.getByRole("button", { name: "Move to group", exact: true }).click();
+    const dialog = page.locator(".demo-reel-lora-dialog");
+    await expect(dialog).toBeVisible();
+    await expect(dialog.locator("h2")).toHaveText("Move to group");
+    // The groups are a choice, not a name to be typed, and the new one is among them.
+    const select = dialog.locator('[name="group_id"]');
+    await expect(select).toBeVisible();
+    await expect(select.locator("option")).toHaveCount(
+      (await (await page.request.get("/api/lora-library/krea2/groups")).json()).groups.length,
+    );
+    await expect(select.locator('option:text("Dialog probe group")')).toHaveCount(1);
+    await select.selectOption(group.id);
+    await dialog.getByRole("button", { name: "Move", exact: true }).click();
+    await expect(dialog).toBeHidden({ timeout: 30_000 });
+    const after = await (await page.request.get("/api/lora-library/krea2/groups")).json();
+    expect(after.assignments[reel.lora_identity]).toBe(group.id);
+  } finally {
+    const current = await (await page.request.get("/api/lora-library/krea2/groups")).json();
+    const probe = current.groups.find((entry) => entry.name === "Dialog probe group");
+    if (probe) {
+      await page.request.delete(`/api/admin/lora-library/krea2/groups/${probe.id}`, {
+        headers: { "X-CSRF-Token": (await (await page.request.get("/api/auth/session")).json()).csrf_token },
+        data: { revision: current.revision },
+      });
+    }
+    await page.request.put(`/api/admin/lora-library/krea2/demo-reel/${reel.lora_identity}`, {
+      headers: { "X-CSRF-Token": (await (await page.request.get("/api/auth/session")).json()).csrf_token },
+      data: { enabled: false },
+    });
+  }
+});
+
 // A reel is the appliance's collection, and it is a browseable one only while its LoRA is on the
 // reel: switching it off retires the images for everyone, and the views that named it go too.
 test("a LoRA that leaves the Demo Reel takes its tile and its narration with it", async ({ page }) => {

@@ -8180,3 +8180,13 @@ button.lm-summary-thumb:hover {
     left: 0;
   }
 }
+
+/* The LoRA this reel belongs to, edited in the application's own modal. It borrows the collection
+   dialog's chrome so a small form here is the same picture as renaming a folder, and its two
+   fields are stacked with the consequence of changing the trigger word directly beneath them. */
+.demo-reel-lora-dialog { width: min(560px, calc(100vw - 32px)); max-height: calc(100dvh - 64px); margin: auto; padding: 0; border: 1px solid var(--border-strong); border-radius: var(--radius-lg); background: var(--surface-1); box-shadow: var(--shadow-lg); color: var(--text); }
+.demo-reel-lora-dialog::backdrop { background: rgb(4 7 11 / 62%); }
+.demo-reel-lora-dialog-frame { grid-template-rows: auto auto auto; }
+.demo-reel-lora-dialog-content { display: grid; gap: 14px; padding: 16px; overflow-y: auto; }
+.demo-reel-lora-dialog-content .field > span { color: var(--text-soft); }
+.demo-reel-lora-dialog-content textarea, .demo-reel-lora-dialog-content input, .demo-reel-lora-dialog-content select { width: 100%; min-width: 0; }

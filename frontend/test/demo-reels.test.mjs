@@ -13,6 +13,8 @@ import {
   demoReelSettingsMarkup,
   demoReelControlBarMarkup,
   demoReelGaps,
+  createReelLoraDialog,
+  reelLoraDialogMarkup,
   demoReelToolbarTools,
   expandDemoReelPrompt,
   formatIdleCountdown,
@@ -167,6 +169,46 @@ test("the quiet period counts down on the strip, and only while the automatic wa
     demoReelControlBarMarkup(status({ status: "waiting", idle_remaining_seconds: 272, can_manage: true })),
     /data-reel-countdown/,
   );
+});
+
+// The LoRA's details are asked for in one dialog, not in a sequence of browser prompts. The first
+// prompt said only "Display title", so a person who came to change the trigger word was asked about
+// the title first and could reasonably conclude the button did not do what its label promised.
+test("the LoRA dialog asks for the title and the trigger word together, and says what the trigger does", () => {
+  const markup = reelLoraDialogMarkup({
+    mode: "details",
+    label: "Alpha",
+    title: "Alpha",
+    trigger: "alphA",
+  });
+  // Both fields are on screen at once, each holding the value it would save.
+  assert.match(markup, /name="display_name"[^>]*value="Alpha"/);
+  assert.match(markup, /name="trigger_word"[^>]*>alphA</);
+  // The consequence of changing the trigger word is read before anything is saved, because the
+  // trigger word is part of what an image is.
+  assert.match(markup, /\{subject\}/);
+  assert.match(markup, /remake this collection's pictures/);
+  assert.match(markup, /the display title alone changes nothing about them/);
+  assert.match(markup, />Save details</);
+  // No browser prompt anywhere in it.
+  assert.doesNotMatch(markup, /prompt\(/);
+});
+
+test("the move dialog offers the groups as a choice rather than asking for a name to be typed", () => {
+  const markup = reelLoraDialogMarkup({
+    mode: "move",
+    label: "Alpha",
+    groups: [
+      { id: "uncategorized", name: "Uncategorized" },
+      { id: "g1", name: "Characters" },
+    ],
+    current: "g1",
+  });
+  assert.match(markup, /<select name="group_id">/);
+  assert.match(markup, /value="g1" selected>Characters</);
+  // Moving a LoRA changes where its tile sits in the index, and nothing about its images.
+  assert.match(markup, /Nothing about its images changes\./);
+  assert.doesNotMatch(markup, /name="trigger_word"/);
 });
 
 test("an empty reel says whether it is off or merely waiting for an idle period", () => {

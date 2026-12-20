@@ -48,7 +48,9 @@ test("production build emits one content-addressed frontend module graph", async
     app: new Set([first.assets.demo_reels, first.assets.user_activity, first.assets.prompt_routing, first.assets.photo_viewer_images, first.assets.photo_viewer_preload, first.assets.auto_generation_progress, first.assets.auto_generation_sync, first.assets.generation_submissions, first.assets.thumbnails, first.assets.gallery_dom, first.assets.user_settings, first.assets.lora_stack, first.assets.lora_manager, first.assets.admin_loras, first.assets.api, first.assets.lib, first.assets.render, first.assets.gallery_hover, first.assets.gallery_groups, first.assets.gallery_checkpoints, first.assets.gallery_order, first.assets.gallery_selection, first.assets.comfyui_push, first.assets.checkpoint_tags, first.assets.prompt_rerun, first.assets.prompt_rerun_progress, first.assets.expectation_check, first.assets.gallery_view, first.assets.generation_countdown]),
     // A reel is an ordinary collection wearing the gallery's cards, so what is left of the reel's
     // own module draws them with the gallery's card controls.
-    demo_reels: new Set([first.assets.icons, first.assets.lib, first.assets.render]),
+    // The reel's LoRA dialog reuses the library's own trigger-word bound rather than inventing a
+    // second one, so it leans on the module that owns that limit.
+    demo_reels: new Set([first.assets.icons, first.assets.lib, first.assets.admin_loras, first.assets.render]),
     user_activity: new Set(),
     // Choosing a prompt source reconciles the outgoing draft with the incoming one,
     // so the prompt-source rules now lean on the shared interface-migration helpers.

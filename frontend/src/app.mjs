@@ -7,6 +7,7 @@ import {
   demoReelRerunScope,
   demoReelControlBarMarkup,
   demoReelGaps,
+  createReelLoraDialog,
   formatIdleCountdown,
   normalizeReelIndexSort,
   reelForCollection,
@@ -4076,6 +4077,17 @@ async function reelLoraItem() {
 // Editing the title and the trigger word is one operation, and the trigger word is part of what
 // every image in this collection is made from: the prompt is the slot's text with `{subject}`
 // replaced by it. Changing the title alone invalidates nothing.
+let reelLoraDialog = null;
+
+function reelLoraDialogFor() {
+  reelLoraDialog ||= createReelLoraDialog({ root: document.querySelector("#app") || document.body });
+  return reelLoraDialog;
+}
+
+// The LoRA's acts, each asked for in one dialog rather than in a sequence of browser prompts. The
+// library's own edit form shows the display title and the trigger word together, because they are
+// read together: the trigger word is the half of this pair that changes what the images are, and
+// asking for the title first made the button look like it was only about the title.
 async function openReelLoraEditor(kind) {
   const reel = state.reel;
   if (!reel || !canManageReel()) return;
@@ -4092,47 +4104,38 @@ async function openReelLoraEditor(kind) {
     return;
   }
   const { library, item } = found;
+  const name = item.label || reel.label;
+  const dialog = reelLoraDialogFor();
+  const asked = await dialog.ask(
+    kind === "move"
+      ? await reelLoraGroupChoices(library, reel, name)
+      : { mode: "details", label: name, title: item.label || "", trigger: item.trigger_word || "" },
+  );
+  if (!asked) return;
+
   if (kind === "move") {
-    let grouping;
-    try {
-      grouping = await api(`/api/lora-library/${encodeURIComponent(library.key)}/groups`);
-    } catch (error) {
-      toast(error.message || "The groups could not be read.", "error");
-      return;
-    }
-    const groups = Array.isArray(grouping?.groups) ? grouping.groups : [];
-    const current = grouping?.assignments?.[reel.lora_identity] || "uncategorized";
-    const choice = window.prompt(
-      `Move “${item.label || reel.label}” to a group.\n\nAvailable groups: ${groups.map((group) => group.name).join(", ")}`,
-      groups.find((group) => group.id === current)?.name || "",
-    );
-    if (choice === null) return;
-    const group = groups.find((entry) => entry.name.toLowerCase() === choice.trim().toLowerCase());
-    if (!group) {
-      toast(`No group named “${choice.trim()}”.`, "error");
-      return;
-    }
+    if (!asked.groupId || asked.groupId === asked.current) return;
+    dialog.busy(true);
     try {
       await api(
         `/api/admin/lora-library/${encodeURIComponent(library.key)}/group-memberships/${encodeURIComponent(reel.lora_identity)}`,
-        { method: "PUT", body: JSON.stringify({ revision: grouping.revision, group_id: group.id }) },
+        { method: "PUT", body: JSON.stringify({ revision: asked.revision, group_id: asked.groupId }) },
       );
     } catch (error) {
+      dialog.busy(false);
       toast(error.message || "The group change could not be saved.", "error");
       return;
     }
+    dialog.busy(false);
     // The reel index opens in the dialog's group order, so moving a LoRA moves its tile too.
     await loadReels();
     await refreshReelStatus();
-    toast(`“${item.label || reel.label}” is now in ${group.name}.`, "success");
+    toast(`“${name}” moved.`, "success");
     return;
   }
-  const title = window.prompt("Display title", item.label || reel.label);
-  if (title === null) return;
-  const trigger = window.prompt("Trigger word", item.trigger_word || "");
-  if (trigger === null) return;
-  const displayName = title.trim();
-  const triggerWord = trigger.trim();
+
+  const displayName = asked.displayName;
+  const triggerWord = asked.triggerWord;
   if (!displayName) {
     toast("Enter the display title.", "error");
     return;
@@ -4144,6 +4147,7 @@ async function openReelLoraEditor(kind) {
     toast("Change the title or trigger word before saving.", "error");
     return;
   }
+  dialog.busy(true);
   try {
     await runReelLoraOperation("edit", library, {
       lora_id: item.id,
@@ -4151,14 +4155,30 @@ async function openReelLoraEditor(kind) {
       trigger_word: triggerWord,
     });
   } catch (error) {
+    dialog.busy(false);
     toast(error.message || "The LoRA details could not be saved.", "error");
     return;
   }
+  dialog.busy(false);
   // The trigger word is inside every image's prompt, so saving it invalidates this collection's
   // pictures; the wall is re-read rather than left showing images that are about to be replaced.
   await loadReels();
   await refreshReelStatus();
   toast("LoRA details updated. This reel's images will be made again.", "success");
+}
+
+// The group list for the move dialog, read with the grouping revision the membership change has to
+// quote. A library that cannot be read offers no move rather than a dialog with nothing in it.
+async function reelLoraGroupChoices(library, reel, name) {
+  const grouping = await api(`/api/lora-library/${encodeURIComponent(library.key)}/groups`);
+  const groups = Array.isArray(grouping?.groups) ? grouping.groups : [];
+  return {
+    mode: "move",
+    label: name,
+    groups,
+    current: grouping?.assignments?.[reel.lora_identity] || "uncategorized",
+    revision: grouping?.revision ?? 0,
+  };
 }
 
 // A LoRA operation is a durable server-side job: it is created with an idempotency key and the

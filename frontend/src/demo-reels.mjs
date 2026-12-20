@@ -1,5 +1,6 @@
 import { icon } from "./icons.mjs";
 import { isAdvancedInput, sortInterfaceInputs } from "./lib.mjs";
+import { MAX_TRIGGER_WORD } from "./admin-loras.mjs";
 import { cardSelectButtonMarkup, controlMarkup, deleteGenerationButtonMarkup, galleryCardControlsMarkup } from "./render.mjs";
 
 const escape = (value) => String(value ?? "").replaceAll("&", "&amp;").replaceAll('"', "&quot;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
@@ -884,4 +885,92 @@ export function createDemoReelSettings({ root, api, isAdmin = () => false, user,
   });
   editor.addEventListener("dragend", () => { dragId = null; });
   return { open, close: () => editor.close(), isOpen: () => editor.open };
+}
+
+// ---------------------------------------------------------------------------
+// The LoRA this reel belongs to, edited in a dialog.
+//
+// This was two browser prompts in a row: one for the display title and then one for the trigger
+// word. The first of them said only "Display title", so a person who came to change the trigger
+// word was asked about the title first and could reasonably conclude the button did not do what
+// its label promised — and the trigger word, the field that actually changes what the images are,
+// was never on screen at the same time as the title it belongs beside.
+//
+// The LoRA library's own edit form shows both at once. This does the same, in the application's
+// own modal rather than the browser's, so the two fields can be compared and the consequence of
+// changing the trigger word can be read before anything is saved.
+// ---------------------------------------------------------------------------
+
+export function reelLoraDialogMarkup({ mode, label, title = "", trigger = "", groups = [], current = "" } = {}) {
+  const details = mode !== "move";
+  const name = escape(label);
+  const heading = details ? "Edit LoRA details" : "Move to group";
+  const subject = `<p>${name}</p>`;
+  const body = details
+    ? `<div class="demo-reel-lora-dialog-content">
+      <label class="field"><span>Display title</span><input name="display_name" maxlength="120" required value="${escape(title)}" autocomplete="off" /></label>
+      <label class="field"><span>Trigger word</span><textarea name="trigger_word" rows="4" maxlength="${MAX_TRIGGER_WORD}" placeholder="One word, or a full phrase describing the character">${escape(trigger)}</textarea></label>
+      <p class="help-text">Every image's prompt is the slot's text with <code>{subject}</code> replaced by the trigger word, so the trigger word is part of what an image is. Saving a new one makes the appliance remake this collection's pictures; the display title alone changes nothing about them.</p>
+    </div>`
+    : `<div class="demo-reel-lora-dialog-content">
+      <label class="field"><span>Group</span><select name="group_id">${groups.map((group) => `<option value="${escape(group.id)}"${group.id === current ? " selected" : ""}>${escape(group.name)}</option>`).join("")}</select></label>
+      <p class="help-text">The Demo Reel index opens in the LoRA library's group order, so moving this LoRA moves its tile there too. Nothing about its images changes.</p>
+    </div>`;
+  return `<form class="dialog-frame demo-reel-lora-dialog-frame" data-reel-lora-form="${details ? "details" : "move"}" aria-labelledby="demo-reel-lora-title">
+    <header class="dialog-header"><div><h2 id="demo-reel-lora-title">${heading}</h2>${subject}</div><button type="button" class="icon-button" data-reel-lora-cancel aria-label="Close" title="Close">×</button></header>
+    ${body}
+    <footer class="dialog-actions"><button type="button" class="button secondary" data-reel-lora-cancel>Cancel</button><button type="submit" class="button primary">${details ? "Save details" : "Move"}</button></footer>
+  </form>`;
+}
+
+// A one-field-at-a-time promise over the application's own dialog, so a caller reads as
+// "ask, then act" rather than as a sequence of browser prompts it has to interpret.
+export function createReelLoraDialog({ root }) {
+  const dialog = document.createElement("dialog");
+  dialog.className = "demo-reel-lora-dialog";
+  dialog.setAttribute("aria-labelledby", "demo-reel-lora-title");
+  let settle = null;
+  let context = {};
+  const close = (result) => {
+    const pending = settle;
+    settle = null;
+    if (dialog.open) dialog.close(result === null ? "cancel" : "confirm");
+    pending?.(result);
+  };
+  dialog.addEventListener("close", () => { if (settle) settle(null); });
+  dialog.addEventListener("click", (event) => {
+    if (event.target.closest("[data-reel-lora-cancel]")) { close(null); return; }
+    const form = event.target.closest("[data-reel-lora-form]");
+    if (!form || event.target.type !== "submit") return;
+    event.preventDefault();
+    const fields = Object.fromEntries(new FormData(form).entries());
+    // The caller's own context rides along, so a caller can compare what was chosen against what
+    // was already so and quote the revision it needs, without closing over a second copy.
+    close({
+      ...context,
+      displayName: String(fields.display_name ?? "").trim(),
+      triggerWord: String(fields.trigger_word ?? "").trim(),
+      groupId: String(fields.group_id ?? ""),
+    });
+  });
+  dialog.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && dialog.open) { event.preventDefault(); close(null); }
+  });
+  return {
+    ask(options) {
+      context = options;
+      dialog.innerHTML = reelLoraDialogMarkup(options);
+      if (!dialog.open) {
+        if (!dialog.isConnected) root.append(dialog);
+        dialog.showModal();
+      }
+      dialog.querySelector("input, textarea, select")?.focus();
+      return new Promise((resolve) => { settle = resolve; });
+    },
+    busy(value) {
+      const button = dialog.querySelector('[type="submit"]');
+      if (button) button.disabled = Boolean(value);
+    },
+    close,
+  };
 }

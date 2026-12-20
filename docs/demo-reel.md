@@ -82,8 +82,19 @@ A reel is one LoRA's, and an administrator looking at its wall is looking at tha
 the acts that belong to the LoRA are on the reel's control bar rather than three clicks away in
 the library: **Edit details**, **Move to group**, and **Delete LoRA**. They are the library's own
 operations over the same endpoints, with the library's own confirmations, and their labels carry no
-trailing ellipsis — these buttons fit their text, and two of the three open an in-panel
-confirmation rather than another window.
+trailing ellipsis — these buttons fit their text, and two of the three open a dialog of the
+application's own rather than another window.
+
+**Edit details** opens one dialog carrying the display title and the trigger word together, the way
+the library's own edit form does. They were once asked for in two browser prompts in a row, title
+first, and the first of them named only the title — so a person who came to change the trigger word
+was asked about the title first and could reasonably conclude the button did not do what its label
+promised, while the field that actually changes what the images are never appeared beside the one it
+belongs with. The dialog says, before anything is saved, that the trigger word is part of what an
+image is and that saving a new one remakes this collection's pictures.
+
+**Move to group** offers the groups as a choice. Asking for a group's name to be typed made the
+dialog a spelling test: a name that did not match exactly was refused, with no list to check.
 
 The library is read when the bar is first used rather than with the reel's status, because the
 status is polled every few seconds and this data is not.
