@@ -21,9 +21,21 @@ services:
     # is authoritative for the e2e run. ComfyUI/Ollama/speech all point at the
     # fake container; a dedicated session secret and bootstrap admin keep the
     # e2e stack independent of any operator .env.
+    #
+    # The instance list mirrors the in-process e2e server
+    # (backend/tests/e2e_server.py): a `default` image instance and a
+    # `promptgen` text instance, both served by the single fake backend. The
+    # text pin is required here because the env_file default
+    # (deployment/comfyui-instances.env) sets CIF_COMFYUI_TEXT_INSTANCE_ID
+    # =promptgen, and the app only merges CIF_COMFYUI_ADDITIONAL_INSTANCES
+    # into the instance list when CIF_COMFYUI_INSTANCES is unset — overriding
+    # the instance list without a promptgen entry (or this pin) fails settings
+    # validation ("comfyui_text_instance_id must match a configured
+    # instance") and crash-loops the container.
     environment:
-      CIF_COMFYUI_INSTANCES: '[{"id":"default","label":"Primary","base_url":"http://e2e-fake-comfyui:8188","ws_url":"ws://e2e-fake-comfyui:8188/ws","concurrency":1}]'
+      CIF_COMFYUI_INSTANCES: '[{"id":"default","label":"Primary","base_url":"http://e2e-fake-comfyui:8188","ws_url":"ws://e2e-fake-comfyui:8188/ws","concurrency":1},{"id":"promptgen","label":"CPU Prompt Generator","description":"CPU-only prompt workflow catalog and execution","base_url":"http://e2e-fake-comfyui:8188","ws_url":"ws://e2e-fake-comfyui:8188/ws","concurrency":1}]'
       CIF_COMFYUI_DEFAULT_INSTANCE_ID: default
+      CIF_COMFYUI_TEXT_INSTANCE_ID: promptgen
       CIF_BOOTSTRAP_ADMIN_USERNAME: admin
       CIF_BOOTSTRAP_ADMIN_TEMPORARY_PASSWORD: "E2EAdminTemporary123!"
       CIF_SESSION_SECRET: "e2e-tls-session-secret-material-0123456789abcdef"
