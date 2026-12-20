@@ -53,6 +53,18 @@ export function reelForCollection(reels, collectionId) {
   return reels.find((entry) => entry.collection_id === collectionId) || null;
 }
 
+// "Home" in a reel's breadcrumb means the personal view the viewer walked in from, so that memory
+// must never hold a reel's own collection: a reel belongs to the appliance, and its collection is
+// not somewhere the viewer was. The reel index is the only thing that can say which collections are
+// reels, and it is read after the address bar is restored on a fresh load, so a reload on a reel's
+// route can remember the reel as though it were personal. This settles that memory against the
+// index once the index is in hand: a memory the index contradicts is dropped, and "Home" then means
+// Home rather than the reel the viewer is already looking at.
+export function settlePersonalRoute(reels, personalRoute) {
+  const route = personalRoute || null;
+  return reelForCollection(reels, route) ? null : route;
+}
+
 // The words the appliance uses for what a reel is doing. The control bar no longer narrates them —
 // the wall's empty frames say what is missing — but the countdown below still keys off the word,
 // because only the automatic wait has a countdown to show.

@@ -392,3 +392,7 @@ stops when the view leaves the reel, the reel's collection never appears among t
 and a LoRA taken out of the reel takes its tile and its narration with it. A separate journey grades two checkpoints, chooses one of them for every
 LoRA picture, saves, and reopens the settings to find that choice waiting.
 Screenshots cover the mobile editor, the index, and a reel at desktop and phone widths.
+"Home" in a reel's breadcrumb means the personal view the viewer walked in from, so both directions
+of that are pinned: a fresh load on a reel's own route leaves Home meaning Home rather than the reel
+the viewer is already looking at — the memory is settled once the reel index contradicts it — while a
+walk into the viewer's own folder and then into a reel still has Home lead back to that folder.

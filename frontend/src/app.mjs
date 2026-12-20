@@ -10,6 +10,7 @@ import {
   formatIdleCountdown,
   normalizeReelIndexSort,
   reelForCollection,
+  settlePersonalRoute,
   REEL_INDEX_SORT_STORAGE_KEY,
 } from "./demo-reels.mjs";
 import { installActivityReporting } from "./user-activity.mjs";
@@ -3962,10 +3963,16 @@ async function loadReels(signal = applicationStartupController?.signal) {
     state.reelsMessage = error.message || "Demo Reels are temporarily unavailable.";
   }
   // The index is what makes a collection a reel, so a fresh read can start or end a reel view -
-  // and the top bar's button appears with the first reel the account was offered.
+  // and the top bar's button appears with the first reel the account was offered. It is also the
+  // first moment the app can say whether the route it restored from the address bar was the
+  // viewer's own: a fresh load remembers the route before the index is read, so a reload on a
+  // reel's route would otherwise leave "Home" pointing at the reel the viewer is already in.
+  const homeBefore = state.personalRoute;
+  state.personalRoute = settlePersonalRoute(state.reels, state.personalRoute);
+  const homeSettled = state.personalRoute !== homeBefore;
   const reelViewChanged = deriveReelView();
   syncReelsLaunchButton();
-  if (reelViewChanged || state.reelsIndex || state.reel) {
+  if (reelViewChanged || homeSettled || state.reelsIndex || state.reel) {
     renderCollectionBarHost();
     renderGallery();
   }

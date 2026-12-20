@@ -19,6 +19,7 @@ import {
   moveDemoReelSlot,
   normalizeReelIndexSort,
   reelForCollection,
+  settlePersonalRoute,
   reelIndexSections,
 } from "../src/demo-reels.mjs";
 import { createActivityReporter } from "../src/user-activity.mjs";
@@ -48,6 +49,25 @@ test("a collection is a Demo Reel because the index says it is, and never becaus
   // A reel that leaves the index - switched off, or its LoRA deleted - stops being one on the
   // next read rather than keeping a view alive that the appliance no longer offers.
   assert.equal(reelForCollection(reels.slice(1), "col-a"), null);
+});
+
+// "Home" in a reel's breadcrumb means the personal view the viewer walked in from, so that memory
+// must never name a reel's own collection. A fresh load restores the address bar before the reel
+// index has been read, so a reload on a reel's route remembers the reel as though it were personal
+// and "Home" then leads back into the reel the viewer is already looking at. Once the index is in
+// hand the memory is settled against it.
+test("a remembered home that turns out to be a reel settles back to Home", () => {
+  // The bug: the reel's own collection was remembered as the viewer's personal route.
+  assert.equal(settlePersonalRoute(reels, "col-a"), null);
+  assert.equal(settlePersonalRoute(reels, "col-b"), null);
+  // A genuine personal route is the viewer's own and is kept exactly as it was.
+  assert.equal(settlePersonalRoute(reels, "col-c"), "col-c");
+  // Home itself, and no memory at all, stay Home.
+  for (const value of [null, undefined, ""]) assert.equal(settlePersonalRoute(reels, value), null);
+  // A reel that has left the index is an ordinary folder again, so its route is remembered.
+  assert.equal(settlePersonalRoute(reels.slice(1), "col-a"), "col-a");
+  // An index that failed to read says nothing, so it changes nothing.
+  assert.equal(settlePersonalRoute([], "col-c"), "col-c");
 });
 
 const status = ({ entries = [], ...overrides } = {}) => ({
