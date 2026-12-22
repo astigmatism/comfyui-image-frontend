@@ -25,7 +25,7 @@ IMPLEMENTATION = {
     "QUEUE": "`backend/app/models.py`, `backend/app/services/generations.py`, `backend/app/services/queue_worker.py`",
     "EXEC": "`backend/app/domain/compiler.py`, `backend/app/domain/results.py`, `backend/app/services/queue_worker.py`, `backend/app/api/events.py`, `backend/app/services/events.py`",
     "UI": "`frontend/src/styles.css`, `frontend/src/render.mjs`, `frontend/src/app.mjs`",
-    "GAL": "`frontend/src/render.mjs`, `frontend/src/app.mjs`, `frontend/src/styles.css`, `frontend/src/demo-reels.mjs`, `frontend/src/checkpoint-tags.mjs`, `backend/app/services/generations.py`, `backend/app/services/collections.py`, `backend/app/api/collections.py`, `backend/app/api/checkpoint_tags.py`, `backend/app/services/checkpoint_tags.py`",
+    "GAL": "`frontend/src/render.mjs`, `frontend/src/app.mjs`, `frontend/src/styles.css`, `frontend/src/lib.mjs`, `frontend/src/demo-reels.mjs`, `frontend/src/checkpoint-tags.mjs`, `backend/app/services/generations.py`, `backend/app/services/collections.py`, `backend/app/api/collections.py`, `backend/app/api/checkpoint_tags.py`, `backend/app/services/checkpoint_tags.py`",
     "RECALL": "`backend/app/services/generations.py`, `backend/app/schemas.py`, `frontend/src/lib.mjs`, `frontend/src/app.mjs`, `README.md`",
     "DEL": "`backend/app/services/generations.py`, `backend/app/services/user_deletion.py`, `backend/app/services/queue_worker.py`",
     "FAIL": "`backend/app/services/workflow_registry.py`, `backend/app/services/comfyui.py`, `backend/app/services/queue_worker.py`, `backend/app/services/ollama.py`, `frontend/src/render.mjs`",

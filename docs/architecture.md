@@ -258,14 +258,20 @@ remain visible, and an Info button opens details containing generation duration.
 preserve hover intent and keyboard focus for the same card.
 
 The gallery's view controls — **Gallery scale** and the **By Prompt / By Checkpoint / By Sequence** choice —
-belong to the browser rather than the account. Both live under `cif.gallery-view.v1` in local storage, so the chosen
-size and layout return after a reload or a walk into a collection and back, and a second browser keeps
-its own. The account's `gallery_scale` and `settings.gallery_layout` seed a browser that has never
-chosen and are echoed back unchanged afterwards, which keeps one browser's thumbnails from opening a
-settings conflict in another. The LoRA dialog's thumbnail size follows the same rule under
-`cif.lora-thumbnail-scale.v1`. A Demo Reel has no size of its own any more: it is a collection read
-in the gallery, so it is sized by the gallery scale this browser already chose. The model-rank
-filter's five toggles are withdrawn from the header in this release —
+belong to the browser and to the collection the browser is looking at, not to the account. Every route
+holds its own view (layout plus scale) under `cif.gallery-view.v2` in local storage, keyed by the route:
+Home under the reserved `root` key, each collection under its id. So a returning browser reopens every
+collection the way it last asked to see that collection, collections never restyle one another, and a
+second browser keeps its own. A collection this browser has never chosen for opens on the default view
+(45%, By Prompt); a record written under the older single-view key `cif.gallery-view.v1` migrates into
+the `root` entry once, so a browser that chose before per-collection views existed keeps that choice for
+Home. The account's `gallery_scale` and `settings.gallery_layout` seed only the Home view of a browser
+that has never chosen a Home view, and are echoed back unchanged afterwards, which keeps one browser's
+thumbnails from opening a settings conflict in another. Entries whose collection or Demo Reel no longer
+exists are pruned once both lists are fully read. The LoRA dialog's thumbnail size follows the same
+browser-local rule under `cif.lora-thumbnail-scale.v1`. A Demo Reel is a collection read in the gallery,
+so it carries its own per-collection view like any other collection, and the Demo Reels index reads the
+Home view. The model-rank filter's five toggles are withdrawn from the header in this release —
 `RANK_FILTER_CONTROLS_VISIBLE` in `gallery-view.mjs` puts them back beside Favorites — while rank
 filtering keeps applying to reads, counts, group membership, and scoped bulk operations.
 

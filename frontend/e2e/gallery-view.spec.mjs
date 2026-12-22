@@ -1,7 +1,8 @@
 import { expect, test } from "@playwright/test";
 
-// What this browser remembers of the gallery: grouping and card size, kept apart from the account.
-const storedView = (page) => page.evaluate(() => localStorage.getItem("cif.gallery-view.v1"));
+// What this browser remembers of the gallery: a view for every route — Home under "root" and a
+// view for each collection it has chosen — kept apart from the account.
+const storedViews = (page) => page.evaluate(() => JSON.parse(localStorage.getItem("cif.gallery-view.v2") || "null"));
 
 async function fixture(page, { count = 525, activity = false, folderPreviews = true, layout = "By Prompt", folders: folderList = null } = {}) {
   const data = { arrivals: [], requests: [], operations: [], failInventory: false };
@@ -145,8 +146,8 @@ test("By Checkpoint gathers one model's generations, loaded or not, and selects 
   const portraitAndLandscape = new Set([...Array(60).keys()].filter((index) => index % 3 !== 2).map((index) => `g${index}`));
   expect(new Set(data.operations[0].generation_ids)).toEqual(portraitAndLandscape);
   expect(data.operations[0].scope).toBeUndefined();
-  // The view is this browser's own choice, like the other two layouts.
-  await expect.poll(() => storedView(page)).toBe(JSON.stringify({ layout: "checkpoints", scale: 20 }));
+  // The view is this browser's own choice, held under Home's key for this route.
+  await expect.poll(() => storedViews(page)).toEqual({ root: { layout: "checkpoints", scale: 20 } });
   await page.reload();
   await expect(page.getByRole("button", { name: "By Checkpoint", exact: true })).toHaveAttribute("aria-pressed", "true");
   await expect(page.locator(".checkpoint-group")).toHaveCount(3);
@@ -180,10 +181,13 @@ test("a browser that chose the checkpoint layout by its retired name keeps that 
   // The layout grouped by published source first, and a browser that chose it holds that name in
   // its own storage. It means the same slot, so it names the checkpoint layout on arrival instead
   // of falling back to the account default and showing the user a layout they never asked for.
+  // The pre-per-collection record migrates into the v2 map as the Home view exactly once.
   await page.addInitScript(() => localStorage.setItem("cif.gallery-view.v1", JSON.stringify({ layout: "sources", scale: 20 })));
   await fixture(page, { count: 30, layout: "By Checkpoint" });
   await expect(page.getByRole("button", { name: "By Checkpoint", exact: true })).toHaveAttribute("aria-pressed", "true");
   await expect(page.locator(".checkpoint-group")).toHaveCount(3);
+  await expect.poll(() => storedViews(page)).toEqual({ root: { layout: "checkpoints", scale: 20 } });
+  expect(await page.evaluate(() => localStorage.getItem("cif.gallery-view.v1"))).toBe(null);
 });
 
 test("full-screen browsing walks the order the chosen layout paints, with the arrows and the keys", async ({ page }) => {
@@ -254,9 +258,9 @@ test("By Sequence selection spans unloaded cards, supports exclusions, and persi
   await page.getByRole("button", { name: "By Sequence", exact: true }).click();
   await expect(selectedCount(page)).toHaveText("525 selected");
   await page.getByRole("slider", { name: "Gallery scale" }).fill("35");
-  // The view belongs to this browser: the choice lands in browser storage, and the account keeps
-  // the copy it already held rather than being restyled by one browser.
-  await expect.poll(() => storedView(page)).toBe(JSON.stringify({ layout: "classic", scale: 35 }));
+  // The view belongs to this browser, held under Home's key: the choice lands in browser storage,
+  // and the account keeps the copy it already held rather than being restyled by one browser.
+  await expect.poll(() => storedViews(page)).toEqual({ root: { layout: "classic", scale: 35 } });
   await expect(data.saved()).toMatchObject({ settings: { gallery_layout: "grouped" }, gallery_scale: 20 });
   await page.reload();
   await expect(page.getByRole("button", { name: "By Sequence", exact: true })).toHaveAttribute("aria-pressed", "true");
@@ -264,32 +268,44 @@ test("By Sequence selection spans unloaded cards, supports exclusions, and persi
   await expect(page.locator(".classic-gallery-header")).toBeVisible();
 });
 
-test("the gallery view is this browser's own: it survives collections and reloads, and never travels", async ({ page, browser }) => {
+test("every route keeps the view this browser chose for it, and no view travels", async ({ page, browser }) => {
   const data = await fixture(page);
+  // This browser has never chosen: Home opens on the account's copy (scale 20, By Prompt), and
+  // that seed is stored at once as Home's own view, so the account can never restyle it later.
+  await expect(page.getByRole("button", { name: "By Prompt", exact: true })).toHaveAttribute("aria-pressed", "true");
+  await expect(page.getByRole("slider", { name: "Gallery scale" })).toHaveValue("20");
   await page.getByRole("button", { name: "By Sequence", exact: true }).click();
   await page.getByRole("slider", { name: "Gallery scale" }).fill("68");
-  // Walking into a collection and back is the case that used to lose both choices.
+  // Walking into a collection opens the view this browser holds for that collection. It has
+  // never chosen one, so the collection opens on the default view — not on Home's.
   await page.evaluate(() => { window.location.hash = "#/c/folder"; });
   await expect(page.locator("#collection-bar")).toContainText("Landscapes");
-  await expect(page.getByRole("button", { name: "By Sequence", exact: true })).toHaveAttribute("aria-pressed", "true");
-  await expect(page.getByRole("slider", { name: "Gallery scale" })).toHaveValue("68");
+  await expect(page.getByRole("button", { name: "By Prompt", exact: true })).toHaveAttribute("aria-pressed", "true");
+  await expect(page.getByRole("slider", { name: "Gallery scale" })).toHaveValue("45");
+  // A choice made inside the collection belongs to that collection alone, and survives a reload.
+  await page.getByRole("slider", { name: "Gallery scale" }).fill("90");
   await page.reload();
+  await expect(page.getByRole("slider", { name: "Gallery scale" })).toHaveValue("90");
+  // Walking back out restores the view Home holds: its own choice, untouched.
+  await page.getByRole("link", { name: "Home" }).click();
   await expect(page.getByRole("button", { name: "By Sequence", exact: true })).toHaveAttribute("aria-pressed", "true");
   await expect(page.getByRole("slider", { name: "Gallery scale" })).toHaveValue("68");
-  expect(data.saved()).toMatchObject({ settings: { gallery_layout: "grouped" }, gallery_scale: 20 });
+  // The account keeps the copy it already held: neither choice traveled to it.
+  await expect.poll(() => data.saved()).toMatchObject({ settings: { gallery_layout: "grouped" }, gallery_scale: 20 });
+  await expect.poll(() => storedViews(page)).toEqual({
+    root: { layout: "classic", scale: 68 },
+    folder: { layout: "grouped", scale: 90 },
+  });
 
-  // A second browser on the same account has never chosen, so it opens on the account's copy:
-  // the account seeds a browser, and a browser's own view never leaves it.
+  // A second browser on the same account has chosen nothing: Home opens on the account's copy,
+  // and the collection opens on the default — the account seeds Home only, never a collection.
   const second = await (await browser.newContext()).newPage();
   await fixture(second);
   await expect(second.getByRole("button", { name: "By Prompt", exact: true })).toHaveAttribute("aria-pressed", "true");
   await expect(second.getByRole("slider", { name: "Gallery scale" })).toHaveValue("20");
-  await expect.poll(() => storedView(second)).toBe(JSON.stringify({ layout: "grouped", scale: 20 }));
-  await second.getByRole("button", { name: "By Sequence", exact: true }).click();
-  // The first browser is untouched by the second one's choice, in either direction.
-  await page.reload();
-  await expect(page.getByRole("button", { name: "By Sequence", exact: true })).toHaveAttribute("aria-pressed", "true");
-  await expect(page.getByRole("slider", { name: "Gallery scale" })).toHaveValue("68");
+  await second.evaluate(() => { window.location.hash = "#/c/folder"; });
+  await expect(second.locator("#collection-bar")).toContainText("Landscapes");
+  await expect(second.getByRole("slider", { name: "Gallery scale" })).toHaveValue("45");
   await second.close();
 });
 

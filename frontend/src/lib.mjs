@@ -615,8 +615,15 @@ export function scaleToLayout(value) {
 
 // What this browser was last told to show, held apart from the account so the same account on a
 // second browser and a second account on this browser each keep the size and layout chosen there.
+// Every route keeps its own view: Home and each collection hold a record under the v2 map, so a
+// collection reopens the way this browser last saw that collection and a collection this browser
+// has never chosen for opens on the default view.
 export const GALLERY_VIEW_STORAGE_KEY = "cif.gallery-view.v1";
+export const GALLERY_VIEWS_STORAGE_KEY = "cif.gallery-view.v2";
+// The reserved route key for Home — no collection id can collide with it.
+export const GALLERY_VIEWS_ROOT_KEY = "root";
 export const DEFAULT_GALLERY_SCALE = 45;
+export const DEFAULT_GALLERY_LAYOUT = "grouped";
 // The three gallery layouts, in the order the toolbar offers them: sections by prompt, sections by
 // the checkpoint that produced each card, and one plain sequence. The stored names predate the
 // labels these three wear and stay as they are, so a browser's chosen layout survives the rename.
@@ -641,18 +648,11 @@ export function normalizeGalleryScale(value) {
   return Math.max(0, Math.min(100, Math.round(scale)));
 }
 
-// Both choices are written together, so a payload missing either one — or corrupt JSON, or a
-// number written where a layout name belongs — counts as this browser never having chosen, and
-// the caller falls back to the account and finally to the defaults.
-export function parseGalleryView(value) {
-  if (typeof value !== "string" || !value) return null;
-  let stored;
-  try {
-    stored = JSON.parse(value);
-  } catch {
-    return null;
-  }
-  if (!stored || typeof stored !== "object") return null;
+// One view record: the layout and the scale, always written together. A record missing either
+// one — or a number written where a layout name belongs — is untrusted and becomes null, so the
+// caller falls back to the account seed on Home and finally to the defaults.
+function normalizeGalleryViewRecord(stored) {
+  if (!stored || typeof stored !== "object" || Array.isArray(stored)) return null;
   const layout = upgradeGalleryLayout(stored.layout);
   // A layout name this browser could not have meant — not current, not retired — makes the whole
   // record untrusted, so the account value gets its chance to seed this browser instead.
@@ -661,8 +661,54 @@ export function parseGalleryView(value) {
   return { layout, scale: normalizeGalleryScale(stored.scale) };
 }
 
+// The legacy single-view record, kept readable so a browser that chose before per-collection
+// views existed can migrate that choice into its Home view.
+export function parseGalleryView(value) {
+  if (typeof value !== "string" || !value) return null;
+  let stored;
+  try {
+    stored = JSON.parse(value);
+  } catch {
+    return null;
+  }
+  return normalizeGalleryViewRecord(stored);
+}
+
 export function formatGalleryView({ layout, scale }) {
   return JSON.stringify({ layout: normalizeGalleryLayout(layout), scale: normalizeGalleryScale(scale) });
+}
+
+// The whole map this browser holds: a route key ("root" for Home, a collection id otherwise) to
+// its view record. A payload that is not a JSON object counts as this browser never having
+// chosen and becomes null; individual records that fail validation are dropped on their own, so
+// one corrupt collection never discards the others.
+export function parseGalleryViews(value) {
+  if (typeof value !== "string" || !value) return null;
+  let stored;
+  try {
+    stored = JSON.parse(value);
+  } catch {
+    return null;
+  }
+  if (!stored || typeof stored !== "object" || Array.isArray(stored)) return null;
+  const views = {};
+  for (const [routeKey, record] of Object.entries(stored)) {
+    const view = normalizeGalleryViewRecord(record);
+    if (view) views[routeKey] = view;
+  }
+  return views;
+}
+
+export function formatGalleryViews(views) {
+  const formatted = {};
+  for (const [routeKey, record] of Object.entries(views)) {
+    formatted[routeKey] = { layout: normalizeGalleryLayout(record.layout), scale: normalizeGalleryScale(record.scale) };
+  }
+  return JSON.stringify(formatted);
+}
+
+export function galleryViewRouteKey(collectionId) {
+  return collectionId || GALLERY_VIEWS_ROOT_KEY;
 }
 
 // Two dialogs scale their cards with a slider of their own — the LoRA library and an individual

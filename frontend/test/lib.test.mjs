@@ -8,6 +8,7 @@ import {
   AUTO_GENERATE_COMPOSITION_RETRY_MAX_MS,
   DEFAULT_OPEN_CONTROL_SECTION_KINDS,
   DEFAULT_GALLERY_SCALE,
+  GALLERY_VIEWS_ROOT_KEY,
   MAX_GENERATION_QUANTITY,
   MIN_GENERATION_QUANTITY,
   activeSourceStorageKey,
@@ -37,10 +38,13 @@ import {
   directionSignalNextStatus,
   formatTimelineMonth,
   formatGalleryView,
+  formatGalleryViews,
+  galleryViewRouteKey,
   normalizeGalleryScale,
   normalizeGalleryLayout,
   normalizeThumbnailScale,
   parseGalleryView,
+  parseGalleryViews,
   generationSourceModelVariant,
   hasActiveGeneration,
   insertTranscription,
@@ -680,6 +684,37 @@ test("a browser's own gallery view round-trips and refuses anything else", () =>
   assert.equal(normalizeGalleryLayout(undefined), "grouped");
   assert.equal(normalizeGalleryScale(undefined), DEFAULT_GALLERY_SCALE);
   assert.equal(normalizeGalleryScale("62.4"), 62);
+});
+
+test("every collection's gallery view is held apart in the browser that chose it", () => {
+  // The route key names Home with the reserved root key; a collection id is a UUID, so it can
+  // never collide with it.
+  assert.equal(galleryViewRouteKey(null), GALLERY_VIEWS_ROOT_KEY);
+  assert.equal(galleryViewRouteKey(""), GALLERY_VIEWS_ROOT_KEY);
+  assert.equal(galleryViewRouteKey("folder-id"), "folder-id");
+
+  // A payload that is not a JSON object counts as this browser never having chosen.
+  assert.equal(parseGalleryViews(null), null);
+  assert.equal(parseGalleryViews(""), null);
+  assert.equal(parseGalleryViews("not json"), null);
+  assert.equal(parseGalleryViews("[]"), null);
+  assert.equal(parseGalleryViews('"root"'), null);
+
+  // Each record follows the one-view rules, and an untrusted record drops its own route only:
+  // one corrupt collection never discards the others.
+  const map = formatGalleryViews({ root: { layout: "classic", scale: 70 }, "folder-a": { layout: "grouped", scale: 30 } });
+  assert.deepEqual(parseGalleryViews(map), { root: { layout: "classic", scale: 70 }, "folder-a": { layout: "grouped", scale: 30 } });
+  const withCorrupt = JSON.stringify({ root: { layout: "classic", scale: 70 }, "folder-a": { layout: "sidebar", scale: 30 }, "folder-b": { scale: 10 } });
+  assert.deepEqual(parseGalleryViews(withCorrupt), { root: { layout: "classic", scale: 70 } });
+
+  // The retired layout name in an entry names the same slot, and a hand-edited scale is clamped.
+  assert.deepEqual(parseGalleryViews(JSON.stringify({ "folder-a": { layout: "sources", scale: "42.6" } })), { "folder-a": { layout: "checkpoints", scale: 43 } });
+  assert.deepEqual(parseGalleryViews(JSON.stringify({ "folder-a": { layout: "classic", scale: 4_000 } })), { "folder-a": { layout: "classic", scale: 100 } });
+
+  // Writes normalize every record, so a map an older or edited write left behind is rounded on
+  // the next read like any other record.
+  assert.equal(formatGalleryViews({ root: { layout: "by-checkpoint", scale: 4_000 } }), JSON.stringify({ root: { layout: "grouped", scale: 100 } }));
+  assert.deepEqual(parseGalleryViews(formatGalleryViews({ root: { layout: "sources", scale: 55 } })), { root: { layout: "checkpoints", scale: 55 } });
 });
 
 test("a dialog's thumbnail size stays on the five percent ladder both dialogs share", () => {

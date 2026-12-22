@@ -80,8 +80,11 @@ import {
   MAX_BATCH_GENERATION_ITEMS,
   MAX_GENERATION_QUANTITY,
   MIN_GENERATION_QUANTITY,
+  DEFAULT_GALLERY_LAYOUT,
   DEFAULT_GALLERY_SCALE,
   GALLERY_VIEW_STORAGE_KEY,
+  GALLERY_VIEWS_ROOT_KEY,
+  GALLERY_VIEWS_STORAGE_KEY,
   MAX_COLLECTION_DEPTH,
   activeSourceStorageKey,
   applyChoiceStrengthDefaults,
@@ -130,6 +133,9 @@ import {
   parameterStateStorageKey,
   parseGalleryView,
   formatGalleryView,
+  parseGalleryViews,
+  formatGalleryViews,
+  galleryViewRouteKey,
   photoViewerImageLayout,
   positivePromptInput,
   promptInstructionsForMode,
@@ -3430,8 +3436,12 @@ async function enterApplication() {
   state.collections = [];
   state.collectionsStatus = "loading";
   state.collectionsMessage = null;
+  // The account's gallery copy seeds Home only after this account's settings load, so it resets
+  // here: a previous account's seed must never flash on a browser that holds no Home view yet.
+  accountGalleryView = { layout: DEFAULT_GALLERY_LAYOUT, scale: DEFAULT_GALLERY_SCALE };
+  // setGalleryRoute applies this browser's view for the route the hash names, so a deep link or
+  // a reload reopens that route the way this browser last asked to see it.
   setGalleryRoute(collectionIdFromHash());
-  restoreStoredGalleryView();
   state.reelSort = normalizeReelIndexSort(readStoredItem(REEL_INDEX_SORT_STORAGE_KEY));
   state.favoritesMode = "all";
   state.reviewFilter = false;
@@ -3841,6 +3851,10 @@ function currentGalleryRoute() {
 function setGalleryRoute(route) {
   state.currentCollectionId = route;
   state.gallerySkippedCursor = null;
+  // Every route carries its own view: walking into a collection opens the view this browser
+  // holds for that collection — or its default when it has never chosen one — and walking back
+  // restores the view held for the route left behind.
+  applyGalleryViewForRoute();
   deriveReelView();
 }
 
@@ -8823,22 +8837,63 @@ function renderServiceBanner() {
   }
 }
 
-// The gallery's grouping and card size belong to the browser that chose them, so a returning
-// browser opens on the same view: the account keeps a copy only to seed a browser that has never
-// chosen for itself. Reading it before the first paint keeps the toolbar from showing the
-// defaults first, and navigating between collections never touches it.
-function storedGalleryView() {
-  return parseGalleryView(readStoredItem(GALLERY_VIEW_STORAGE_KEY));
+// The gallery's grouping and card size belong to the browser that chose them — and to the
+// collection that browser was looking at. Every route holds its own view under the v2 map, so a
+// returning browser reopens each collection the way it last asked to see that collection, and a
+// collection this browser has never chosen for opens on the default view. The account keeps a
+// copy only to seed the Home view of a browser that has never chosen for itself. Reading the
+// map before the first paint keeps the toolbar from showing the defaults first.
+function storedGalleryViews() {
+  const stored = parseGalleryViews(readStoredItem(GALLERY_VIEWS_STORAGE_KEY));
+  if (stored) return stored;
+  // A record from before per-collection views existed is this browser's Home view; migrate it
+  // once, so the choice survives the upgrade instead of becoming a default.
+  const legacy = parseGalleryView(readStoredItem(GALLERY_VIEW_STORAGE_KEY));
+  if (!legacy) return null;
+  const migrated = { [GALLERY_VIEWS_ROOT_KEY]: legacy };
+  writeStoredItem(GALLERY_VIEWS_STORAGE_KEY, formatGalleryViews(migrated));
+  writeStoredItem(GALLERY_VIEW_STORAGE_KEY, null);
+  return migrated;
 }
 
 function storeGalleryView() {
-  writeStoredItem(GALLERY_VIEW_STORAGE_KEY, formatGalleryView({ layout: state.galleryLayout, scale: state.galleryScale }));
+  const views = storedGalleryViews() || {};
+  views[galleryViewRouteKey(state.currentCollectionId)] = { layout: state.galleryLayout, scale: state.galleryScale };
+  writeStoredItem(GALLERY_VIEWS_STORAGE_KEY, formatGalleryViews(views));
 }
 
-function restoreStoredGalleryView() {
-  const view = storedGalleryView() || { layout: "grouped", scale: DEFAULT_GALLERY_SCALE };
+// The view this browser holds for a route, or the seed that route falls back to: Home adopts the
+// account's copy, and any collection this browser has never chosen for opens on the default view.
+function galleryViewForRoute(collectionId) {
+  const stored = storedGalleryViews();
+  const view = stored && stored[galleryViewRouteKey(collectionId)];
+  if (view) return view;
+  if (!collectionId) return accountGalleryView;
+  return { layout: DEFAULT_GALLERY_LAYOUT, scale: DEFAULT_GALLERY_SCALE };
+}
+
+function applyGalleryViewForRoute() {
+  const view = galleryViewForRoute(state.currentCollectionId);
   state.galleryLayout = view.layout;
   state.galleryScale = view.scale;
+  applyGalleryScale();
+  document.querySelectorAll("[data-gallery-layout]").forEach((button) => button.setAttribute("aria-pressed", String(button.dataset.galleryLayout === view.layout)));
+}
+
+// Collections and reels come and go, so the views stored for ones that no longer exist are
+// dropped once both lists are fully read; pruning never runs against a partial list, so a reel
+// view is never mistaken for a stale entry.
+function pruneStoredGalleryViews() {
+  if (state.collectionsStatus !== "ready" || state.reelsStatus !== "ready") return;
+  const views = storedGalleryViews();
+  if (!views) return;
+  const known = new Set([GALLERY_VIEWS_ROOT_KEY]);
+  for (const collection of state.collections) known.add(collection.id);
+  for (const reel of state.reels) if (reel.collection_id) known.add(reel.collection_id);
+  const pruned = Object.fromEntries(Object.entries(views).filter(([routeKey]) => known.has(routeKey)));
+  if (Object.keys(pruned).length !== Object.keys(views).length) {
+    writeStoredItem(GALLERY_VIEWS_STORAGE_KEY, formatGalleryViews(pruned));
+  }
 }
 
 // The order the Demo Reels index opens in belongs to the browser that chose it, like the gallery
@@ -9065,13 +9120,18 @@ async function applySharedSettings(preferences) {
   state.promptGeneration = structuredClone(saved.prompt_generation || { enabled: false, active_source: null, sources: {}, previous_assistant_mode: null });
   const previousSource = state.activeSourceKey;
   const changed = !settingsEqual(captureSharedSettings(), preferences);
-  // A browser that has chosen for itself keeps that choice; the account copy only seeds a browser
-  // that has never chosen, and that seed is stored at once, so a shared account can never restyle
-  // a configured browser.
-  const storedView = storedGalleryView();
-  state.galleryScale = storedView ? storedView.scale : accountGalleryView.scale;
-  updateGalleryLayout(storedView ? storedView.layout : accountGalleryView.layout);
-  if (!storedView) storeGalleryView();
+  // A browser that has chosen for itself keeps that choice — per collection. The account copy
+  // only seeds the Home view of a browser that has never chosen one, and that seed is stored at
+  // once, so a shared account can never restyle a configured browser. A collection this browser
+  // has never chosen for keeps the default view it opens on.
+  const storedViews = storedGalleryViews() || {};
+  const routeKey = galleryViewRouteKey(state.currentCollectionId);
+  const view = storedViews[routeKey] || (state.currentCollectionId
+    ? { layout: DEFAULT_GALLERY_LAYOUT, scale: DEFAULT_GALLERY_SCALE }
+    : accountGalleryView);
+  state.galleryScale = view.scale;
+  updateGalleryLayout(view.layout);
+  if (!storedViews[routeKey]) storeGalleryView();
   const ranksChanged = !settingsEqual(state.checkpointTiers, normalizedCheckpointTiers(preferences.checkpoint_tiers));
   state.checkpointTiers = normalizedCheckpointTiers(preferences.checkpoint_tiers);
   if (ranksChanged) {
